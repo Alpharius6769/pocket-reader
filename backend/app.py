@@ -539,12 +539,21 @@ def _canonical_ao3_work_url(value: str) -> Optional[str]:
     return f"https://archiveofourown.org/works/{match.group(1)}"
 
 
+# One reader's share of the stored follow list and, through it, of the sweep.
+MAX_PUSH_STORIES = 200
+
+
 def _sanitize_push_profile(profile: Optional[dict]) -> Optional[dict]:
     """Keep only explicitly subscribed AO3 story metadata for the push sweep."""
     if not isinstance(profile, dict):
         return None
+    library = profile.get("library")
+    if not isinstance(library, list):
+        return None
     stories = []
-    for story in profile.get("library") or []:
+    for story in library:
+        if len(stories) >= MAX_PUSH_STORIES:
+            break
         if not isinstance(story, dict):
             continue
         if not (story.get("updateSubscribed") or story.get("update_subscribed")):
@@ -553,7 +562,10 @@ def _sanitize_push_profile(profile: Optional[dict]) -> Optional[dict]:
             story.get("sourceUrl") or story.get("source_url") or story.get("url") or "")
         if not url:
             continue
-        published = int(story.get("publishedChapters") or story.get("published_chapters") or story.get("totalChapters") or 0)
+        try:
+            published = int(story.get("publishedChapters") or story.get("published_chapters") or story.get("totalChapters") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
         if published < 0 or published > 10000:
             continue
         stories.append({
@@ -1571,6 +1583,34 @@ async def _ao3_chapter_count_via_proxy(url: str) -> Optional[int]:
     return parse_published_chapter_count(html)
 
 
+# When each followed work was last looked up. In memory: losing it on a restart
+# costs one uneven sweep.
+_last_checked_at: dict[str, float] = {}
+
+
+def _sweep_order(followed: dict[str, list]) -> list:
+    """(user_id, story) pairs in the order a sweep should look at them.
+
+    A sweep stops after SYNC_MAX_STORIES_PER_SWEEP lookups, and it used to walk
+    the first reader's whole list before the second's: fifty followed stories
+    were enough to leave everyone after that reader without alerts, every time.
+    Readers now take turns, one story each, and each reader's least recently
+    checked story goes first, so every story comes round.
+    """
+    def age(story):
+        return _last_checked_at.get(story["url"], 0.0)
+
+    queues = [(user_id, sorted(stories, key=age))
+              for user_id, stories in followed.items() if stories]
+    queues.sort(key=lambda item: age(item[1][0]))
+    order = []
+    for turn in range(max((len(stories) for _, stories in queues), default=0)):
+        for user_id, stories in queues:
+            if turn < len(stories):
+                order.append((user_id, stories[turn]))
+    return order
+
+
 async def _run_chapter_sync_sweep() -> dict:
     checked, pushes_queued, skipped_no_state, skipped_no_url = 0, 0, 0, 0
     chapter_count_cache: dict = {}
@@ -1583,52 +1623,70 @@ async def _run_chapter_sync_sweep() -> dict:
             states = {row[0]: row[1] for row in await cur.fetchall()}
 
     updated_states: dict[str, dict] = {}
-    for user_id, sub_json in subs:
-        if checked >= SYNC_MAX_STORIES_PER_SWEEP or cf_aborted:
-            break
+    subscriptions = dict(subs)
+    profiles: dict[str, dict] = {}
+    followed: dict[str, list] = {}
+    for user_id in subscriptions:
         profile_json = states.get(user_id)
         if not profile_json:
             skipped_no_state += 1
             continue
         try:
             profile = json.loads(profile_json)
+            library = profile.get("library") or []
         except Exception:
             continue
-
-        library = (profile or {}).get("library") or []
-        for story in library:
-            if checked >= SYNC_MAX_STORIES_PER_SWEEP or cf_aborted:
-                break
-            url = (story or {}).get("url") or ""
-            if not story.get("update_subscribed") or not url or "archiveofourown.org" not in url:
+        kept = []
+        for story in library if isinstance(library, list) else []:
+            url = story.get("url") if isinstance(story, dict) else None
+            if (not isinstance(url, str) or not story.get("update_subscribed")
+                    or not _canonical_ao3_work_url(url)):
                 skipped_no_url += 1
                 continue
-            stored_count = int(story.get("published_chapters") or 0)
+            if len(kept) < MAX_PUSH_STORIES:
+                kept.append(story)
+        profiles[user_id] = profile
+        followed[user_id] = kept
+
+    for user_id, story in _sweep_order(followed):
+        if cf_aborted:
+            break
+        url = story["url"]
+        stored_count = int(story.get("published_chapters") or 0)
+        if url in chapter_count_cache:
+            current = chapter_count_cache[url]
+        elif checked >= SYNC_MAX_STORIES_PER_SWEEP:
+            continue
+        else:
+            checked += 1
+            current = None
             try:
-                if url in chapter_count_cache:
-                    current = chapter_count_cache[url]
-                else:
-                    current = await _ao3_chapter_count_via_proxy(url)
-                    chapter_count_cache[url] = current
-                    checked += 1
+                current = await _ao3_chapter_count_via_proxy(url)
             except CloudflareBlocked:
                 cf_aborted = True
-                break
             except Exception:
-                continue
+                pass
+            chapter_count_cache[url] = current
+            if cf_aborted:
+                break
+            _last_checked_at[url] = _time.time()
 
-            if current is None or current <= stored_count:
-                continue
-            if await _send_new_chapter_push(
-                    user_id,
-                    sub_json,
-                    story.get("title") or "your story",
-                    url,
-                    current,
-                    str(story.get("story_key") or "")):
-                story["published_chapters"] = current
-                updated_states[user_id] = json.loads(json.dumps(profile))
-                pushes_queued += 1
+        if current is None or current <= stored_count:
+            continue
+        if await _send_new_chapter_push(
+                user_id,
+                subscriptions[user_id],
+                story.get("title") or "your story",
+                url,
+                current,
+                str(story.get("story_key") or "")):
+            story["published_chapters"] = current
+            updated_states[user_id] = profiles[user_id]
+            pushes_queued += 1
+
+    live_urls = {story["url"] for stories in followed.values() for story in stories}
+    for url in [known for known in _last_checked_at if known not in live_urls]:
+        _last_checked_at.pop(url, None)
 
     if updated_states:
         async with _db_lock:

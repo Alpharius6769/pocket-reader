@@ -12,8 +12,8 @@ Packaging as a native app grants direct operating-system permissions:
 ## Prerequisites
 
 1. **Node.js** 22 (the version CI builds with)
-2. **Android Studio** (for Android APK builds) with Android SDK 33+
-3. **Xcode** (for iOS builds, macOS required)
+2. **Android Studio** (for Android APK builds) with Android SDK 36 (Capacitor 8; minimum Android 7, SDK 24)
+3. **Xcode** (for iOS builds, macOS required; Capacitor 8 targets iOS 15+)
 
 ---
 
