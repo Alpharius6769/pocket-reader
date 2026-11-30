@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import asyncio
@@ -129,29 +130,75 @@ def _assert_public_connected_peer(response: httpx.Response) -> None:
 
 
 # Zyte is paid per request and the app has no accounts, so a script that imitates
-# the site could spend without end. A ceiling for the whole service per UTC day;
-# past it every caller takes the path used when no key is set. In memory, so a
-# restart starts a new day early. 0 turns Zyte off.
-ZYTE_DAILY_LIMIT = max(0, int(os.environ.get("ZYTE_DAILY_LIMIT", 1500)))
+# the site could spend without end. The owner's ceiling is $2 a UTC day for the
+# whole service; past it every caller takes the path used when no key is set.
+#
+# Every attempt is counted at the dearest published pay-as-you-go price, failed
+# ones included, because a site's price tier is Zyte's to change: the real bill
+# is at most this. In millionths of a dollar.
+ZYTE_HTTP_MICROUSD = 1270      # $1.27 per 1,000, HTTP tier 5
+ZYTE_BROWSER_MICROUSD = 16080  # $16.08 per 1,000, browser tier 5
+ZYTE_DAILY_BUDGET_MICROUSD = max(0, int(float(
+    os.environ.get("ZYTE_DAILY_BUDGET_USD", "2")) * 1_000_000))
+# The total survives a restart. It is written ahead in steps, so a restart can
+# only over-count, by one step at most.
+ZYTE_SPEND_FILE = os.environ.get("ZYTE_SPEND_FILE", "/data/zyte_spend.json")
+_ZYTE_STEP_MICROUSD = 50_000
 _zyte_day = ""
-_zyte_used = 0
+_zyte_spent = 0
+_zyte_recorded = 0
 
 
 class ZyteBudgetSpent(RuntimeError):
     pass
 
 
-def spend_zyte_request() -> None:
-    """Count one Zyte request, or raise when today's are used up."""
-    global _zyte_day, _zyte_used
+def _zyte_spend_persists() -> bool:
+    return os.path.isdir(os.path.dirname(ZYTE_SPEND_FILE) or ".")
+
+
+def _read_zyte_spend(today: str) -> int:
+    if not _zyte_spend_persists():
+        return 0
+    try:
+        with open(ZYTE_SPEND_FILE, encoding="utf-8") as handle:
+            record = json.load(handle)
+        return max(0, int(record["microusd"])) if record["day"] == today else 0
+    except FileNotFoundError:
+        return 0
+    except Exception as exc:
+        # An unreadable total could be anything, so today counts as used up.
+        log.error("zyte: the spend record is unreadable (%s); Zyte is off until tomorrow", exc)
+        return ZYTE_DAILY_BUDGET_MICROUSD
+
+
+def _write_zyte_spend(today: str, microusd: int) -> None:
+    if not _zyte_spend_persists():
+        return
+    temporary = f"{ZYTE_SPEND_FILE}.tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({"day": today, "microusd": microusd}, handle)
+        os.replace(temporary, ZYTE_SPEND_FILE)
+    except OSError as exc:
+        log.error("zyte: could not record spending (%s)", exc)
+
+
+def spend_zyte_request(browser: bool = False) -> None:
+    """Count one Zyte request, or raise when today's money is used up."""
+    global _zyte_day, _zyte_spent, _zyte_recorded
     today = time.strftime("%Y-%m-%d", time.gmtime())
     if today != _zyte_day:
-        _zyte_day, _zyte_used = today, 0
-    if _zyte_used >= ZYTE_DAILY_LIMIT:
-        raise ZyteBudgetSpent("Zyte daily limit reached")
-    _zyte_used += 1
-    if _zyte_used == ZYTE_DAILY_LIMIT:
-        log.error("zyte: the daily limit of %d requests is used up", ZYTE_DAILY_LIMIT)
+        _zyte_day = today
+        _zyte_spent = _zyte_recorded = _read_zyte_spend(today)
+    cost = ZYTE_BROWSER_MICROUSD if browser else ZYTE_HTTP_MICROUSD
+    if _zyte_spent + cost > ZYTE_DAILY_BUDGET_MICROUSD:
+        log.warning("zyte: daily budget reached (%.2f USD)", _zyte_spent / 1_000_000)
+        raise ZyteBudgetSpent("Zyte daily budget reached")
+    _zyte_spent += cost
+    if _zyte_spent > _zyte_recorded:
+        _zyte_recorded = min(_zyte_spent + _ZYTE_STEP_MICROUSD, ZYTE_DAILY_BUDGET_MICROUSD)
+        _write_zyte_spend(today, _zyte_recorded)
 
 
 async def _zyte_request(
@@ -159,7 +206,7 @@ async def _zyte_request(
         key: str,
         payload: dict,
         timeout: int) -> httpx.Response:
-    spend_zyte_request()
+    spend_zyte_request(browser="browserHtml" in payload)
     async with client.stream(
         "POST",
         "https://api.zyte.com/v1/extract",

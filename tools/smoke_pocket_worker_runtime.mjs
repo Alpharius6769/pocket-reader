@@ -56,7 +56,8 @@ const server = createServer((request, response) => {
     response.end(body);
   } catch (error) {
     response.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-    response.end(String(error?.message || error));
+    console.error(error);
+    response.end('could not serve that file');
   }
 });
 
@@ -122,7 +123,7 @@ try {
   if (useLiveAssets) {
     await page.goto(`${productionOrigin}/__pocket_worker_smoke__?bootstrap=1`, { waitUntil: 'load' });
     await page.evaluate(async () => {
-      await navigator.serviceWorker.register('/sw.js?v=402', { scope: '/' });
+      await navigator.serviceWorker.register('/sw.js?v=403', { scope: '/' });
       await navigator.serviceWorker.ready;
       if (!navigator.serviceWorker.controller) {
         await new Promise((resolveController, rejectController) => {

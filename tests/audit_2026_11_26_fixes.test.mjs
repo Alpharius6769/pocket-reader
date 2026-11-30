@@ -217,7 +217,7 @@ async function collect() {
   for (const source of Object.values(cores)) {
     for (const m of source.matchAll(/\b(?:window|globalThis|self)\.([A-Za-z_$][\w$]*)\s*(?:=(?!=)|\|\|=|\?\?=)/g)) defined.add(m[1]);
     for (const m of source.matchAll(/\b(?:window|globalThis)\[['"]([A-Za-z_$][\w$]*)['"]\]\s*=(?!=)/g)) defined.add(m[1]);
-    for (const m of source.matchAll(/\[\s*((?:'[A-Za-z_$][\w$]*'\s*,?\s*)+)\]\s*\.forEach/g)) {
+    for (const m of source.matchAll(/\[\s*('[A-Za-z_$][\w$]*'(?:\s*,\s*'[A-Za-z_$][\w$]*')*)\s*,?\s*\]\s*\.forEach/g)) {
       for (const k of m[1].matchAll(/'([A-Za-z_$][\w$]*)'/g)) defined.add(k[1]);
     }
   }

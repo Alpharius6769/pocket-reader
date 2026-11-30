@@ -911,7 +911,7 @@ window.saveLocalData = saveLocalData;
 function _updateStoryCardByKey(storyKey) {
   const grid = document.getElementById('library-grid');
   if (!grid || !storyKey) return false;
-  const safeKey = (window.CSS && CSS.escape) ? CSS.escape(storyKey) : String(storyKey).replace(/"/g, '\\"');
+  const safeKey = CSS.escape(storyKey);
   const el = grid.querySelector(`[data-story-key="${safeKey}"]`);
   if (!el) return false;
   const story = (window.userProfile?.library || []).find((s) => (s.storyKey || getStoryStableKey(s)) === storyKey);

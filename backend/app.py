@@ -172,13 +172,16 @@ CURATED_DIR.mkdir(exist_ok=True)
 
 
 def _safe_curated_pdf_path(filename: str) -> pathlib.Path:
-    base = CURATED_DIR.resolve()
-    candidate = (CURATED_DIR / filename).resolve()
-    if candidate == base or base not in candidate.parents:
+    """The curated file of that name. Chosen from what is in the folder, so the
+    caller's text is compared with a path and never becomes one."""
+    if not filename or filename != os.path.basename(filename) or "\\" in filename or filename in (".", ".."):
         raise HTTPException(
             status_code=400,
             detail="Invalid curated file path")
-    return candidate
+    for entry in CURATED_DIR.iterdir():
+        if entry.name == filename and entry.is_file():
+            return entry
+    raise HTTPException(status_code=404)
 
 
 async def init_db_async(path: str = DATABASE_PATH):
@@ -725,7 +728,7 @@ async def _fichub_get(client, url, *, timeout=30, max_retries=2):
         }
         log.info("fichub/zyte: tier-2 browserHtml for %s", url[:80])
         try:
-            spend_zyte_request()
+            spend_zyte_request(browser=True)
             zr = await _bounded_httpx_request(
                 client, "POST",
                 "https://api.zyte.com/v1/extract",
@@ -1292,8 +1295,6 @@ def download_curated_file(filename: str, request: Request):
     if _curated_is_withdrawn(filename=filename):
         raise HTTPException(status_code=404)
     path = _safe_curated_pdf_path(filename)
-    if not path.exists():
-        raise HTTPException(status_code=404)
     # Metered like its sibling fetch_curated_story: these are local files rather
     # than upstream fetches, but serving whole PDFs unthrottled is the one
     # curated route that can burn bandwidth without limit.
@@ -1307,8 +1308,6 @@ def fetch_curated_story(filename: str, request: Request):
     if _curated_is_withdrawn(filename=filename):
         raise HTTPException(status_code=404)
     path = _safe_curated_pdf_path(filename)
-    if not path.exists():
-        raise HTTPException(status_code=404)
     _require_scrape_budget(request)
     try:
         if path.suffix.lower() == ".json":

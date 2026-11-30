@@ -243,7 +243,8 @@ async function main() {
       response.end(body);
     } catch (error) {
       response.writeHead(500, headers('text/plain; charset=utf-8'));
-      response.end(String(error));
+      console.error(error);
+      response.end('could not serve that file');
     }
   });
 

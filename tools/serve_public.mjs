@@ -98,7 +98,8 @@ const server = createServer(async (request, response) => {
     response.end(body);
   } catch (error) {
     response.writeHead(500, { 'Content-Type': 'text/plain' });
-    response.end(String(error?.message || error));
+    console.error(error);
+    response.end('could not serve that file');
   }
 });
 
