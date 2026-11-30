@@ -408,32 +408,13 @@ test('the cache handoff keeps a visible surface from tap through to outcome', as
 // plus ORT's WASM-heap copy at the same instant). flow_lm_main is 76 MB and
 // flow_lm_flow's 10 MB lands after the peak. Resident is a wash (125 vs 126);
 // the gain is entirely at the worst moment.
-test('the split WASM core is scoped to iOS and cannot regress other platforms', async () => {
+test('every WASM device takes the split core and its decode block', async () => {
   const worker = await read('public/assets/js/pocket_worker.js');
 
-  // iOS takes the split path; constrained non-iOS keeps unified.
-  assert.match(
-    worker,
-    /const preferUnifiedWasmCore = currentBackend === 'wasm'\s*\n\s*&& language === DEFAULT_LANGUAGE\s*\n\s*&& constrainedMemoryMode\s*\n\s*&& !iosWebKit;/,
-  );
-
-  // The decode block is no longer barred by platform. iOS is admitted when the
-  // memory probe actually measured Pocket-class headroom -- the blanket veto
-  // dated from when 4 GB iPhones still ran Pocket, and they no longer do.
-  //
-  // What must NOT change is every other platform: `!iosWebKit` short-circuits
-  // the disjunction, so non-iOS behaviour is bit-identical to before.
-  assert.match(
-    worker,
-    /\} else if \(currentBackend === 'wasm' && resolveWasmThreadCount\(\) >= 2\s+&& \(!iosWebKit \|\| hasMeasuredHeadroom\(\)\)\) \{/,
-    'the decode block must be gated on measured headroom, with non-iOS unchanged',
-  );
-  // And a constrained non-iOS device still cannot take both paths: unified is
-  // an if, the decode block its else-if.
-  assert.ok(
-    worker.indexOf('const preferUnifiedWasmCore') < worker.indexOf("} else if (currentBackend === 'wasm' && resolveWasmThreadCount() >= 2"),
-    'unified must remain the if-branch that the decode block is the else of',
-  );
+  // No unified graph is published for english_2026-10: every device splits, and
+  // takes the decode block unless loading it has already cost the page here.
+  assert.match(worker, /const preferUnifiedWasmCore = false;/);
+  assert.match(worker, /\} else if \(currentBackend === 'wasm' && resolveWasmThreadCount\(\) >= 2\s+&& fullQuality\) \{/);
 
   // With no unified and no decode block, the 10 MB per-frame flow session must
   // still load or the split path has no flow network at all.

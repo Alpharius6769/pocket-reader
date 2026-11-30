@@ -1,7 +1,4 @@
 import {
-  deviceFingerprint,
-  readDeclaredDevice,
-  writeDeclaredDevice,
   collectPocketDeviceCapability,
   classifyPocketDeviceSupport,
   selectNarrationEngine,
@@ -12,13 +9,7 @@ import {
   POCKET_DEVICE_SETUP_KEY,
   isIosLikePlatform,
   detectMobilePlatform,
-} from './pocket_backend_policy.js?v=backend-v64';
-import {
-  androidClassForModel,
-  geometryKey,
-  pickerOptions,
-} from './device_catalog.js?v=catalog-v7';
-
+} from './pocket_backend_policy.js?v=backend-v70';
 const SETTINGS_RISK_ACK_KEY = 'pr_settings_risk_ack_v1';
 const SUPPORT_NOTICE_KEY = 'pr_device_support_notice_v2';
 const PROFILE_HANDOFF_KEY = 'pr_device_profile_handoff_v1';
@@ -387,11 +378,6 @@ function resultLabel(record) {
   const backend = record.recommendedBackend === 'webgpu'
     ? 'WebGPU FP16'
     : `WASM x${record.wasmThreads || 1}`;
-  const support = record.support?.status === 'supported'
-    ? 'officially supported'
-    : record.support?.status === 'benchmark-qualified'
-      ? 'qualified by local benchmark'
-      : 'conservative support profile';
   // The narration engine belongs in this line: on a constrained phone it is a
   // bigger factor than the backend, and without it the summary reported a
   // WebGPU/WASM decision while staying silent about which model would run.
@@ -402,37 +388,7 @@ function resultLabel(record) {
   const download = seconds >= 90
     ? ` · first download about ${Math.round(seconds / 60)} min on this connection`
     : '';
-  return `${platform} · ${engine} · ${backend} · ${support}${download}`;
-}
-
-// Measured ProMotion. The paper's technique: sample rAF intervals and take the
-// median, because a mean is dragged around by a single dropped frame.
-//
-// POSITIVE EVIDENCE ONLY, and the policy treats it that way. Every way this can
-// be wrong reports 60 Hz -- iOS Low Power Mode caps the panel, a backgrounded
-// tab stops receiving frames at all, and a device busy running a benchmark drops
-// them -- so 120 narrows the candidate set and 60 says nothing. It runs before
-// the CPU benchmark for exactly that reason.
-async function measureRefreshHz(sampleCount = 24) {
-  if (typeof requestAnimationFrame !== 'function') return 0;
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 0;
-  return new Promise((resolve) => {
-    const stamps = [];
-    // A tab that never paints would otherwise leave this pending forever, and
-    // it sits in front of the whole setup flow.
-    const bail = setTimeout(() => resolve(0), 1500);
-    const step = (time) => {
-      stamps.push(time);
-      if (stamps.length <= sampleCount) { requestAnimationFrame(step); return; }
-      clearTimeout(bail);
-      const gaps = [];
-      for (let index = 1; index < stamps.length; index += 1) gaps.push(stamps[index] - stamps[index - 1]);
-      gaps.sort((a, b) => a - b);
-      const median = gaps[Math.floor(gaps.length / 2)] || 0;
-      resolve(median > 0 ? Math.round(1000 / median) : 0);
-    };
-    requestAnimationFrame(step);
-  });
+  return `${platform} · ${engine} · ${backend}${download}`;
 }
 
 // Kokoro's model is 86 MB and Pocket's about 120 MB. On the 1.7 Mbps this app has
@@ -453,110 +409,6 @@ export function estimateModelDownloadSeconds(engine, downlinkMbps) {
   return Math.round((megabytes * 8) / mbps);
 }
 
-function currentDeviceSignals() {
-  return {
-    platform: detectMobilePlatform(navigator.userAgent || ''),
-    screenWidth: Number(window.screen?.width || 0),
-    screenHeight: Number(window.screen?.height || 0),
-    devicePixelRatio: Number(window.devicePixelRatio || 0),
-    hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
-  };
-}
-
-// What the reader picked, or auto-detected on Android and pre-selected.
-let pickerAutoSelectedId = '';
-
-// Selecting this asks for the unnarrowed list instead of choosing a device.
-const SHOW_ALL_MODELS = '__show_all__';
-
-export function renderDevicePicker({ refreshHz = 0, detectedModel = '', showAll = false } = {}) {
-  const row = document.getElementById('device-picker-row');
-  const select = document.getElementById('device-picker-select');
-  if (!row || !select) return null;
-  const signals = currentDeviceSignals();
-  if (signals.platform !== 'ios' && signals.platform !== 'android') {
-    row.hidden = true;
-    return null;
-  }
-  const { groups, narrowed } = pickerOptions({
-    platform: signals.platform,
-    // Narrowing is the point -- four options beat thirty-five -- but it must
-    // never be a trap. The 2025 iPhone geometries in the catalogue are the best
-    // available rather than verified, so a reader whose phone reports a size
-    // this table has wrong would otherwise never find their model at all.
-    geometryKey: showAll ? '' : geometryKey(signals.screenWidth, signals.screenHeight),
-    refreshHz: showAll ? 0 : refreshHz,
-  });
-  if (!groups.length) { row.hidden = true; return null; }
-
-  // Android already knows. Pre-select it so the step is a confirmation rather
-  // than a question, and say where the answer came from.
-  const inferred = signals.platform === 'android' ? androidClassForModel(detectedModel) : null;
-  const declared = readDeclaredDevice(localStorage, deviceFingerprint(signals));
-  pickerAutoSelectedId = declared?.id || inferred?.id || '';
-
-  const escape = (value) => String(value).replace(/[&<>"]/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  select.innerHTML = `<option value="">Not sure — just test it</option>`
-    + groups.map((group) => `<optgroup label="${escape(group.label)}">`
-      + group.options.map((entry) =>
-        `<option value="${escape(entry.id)}"${entry.id === pickerAutoSelectedId ? ' selected' : ''}>${escape(entry.label)}</option>`).join('')
-      + '</optgroup>').join('')
-    + (narrowed && !showAll
-      ? `<option value="${SHOW_ALL_MODELS}">My device isn't listed — show all</option>`
-      : '');
-
-  // Re-render unnarrowed rather than treating the sentinel as a device.
-  if (!select._pickerExpandBound) {
-    select._pickerExpandBound = true;
-    select.addEventListener('change', () => {
-      if (select.value !== SHOW_ALL_MODELS) return;
-      renderDevicePicker({ refreshHz, detectedModel, showAll: true });
-      select.value = '';
-      select.focus();
-    });
-  }
-
-  const help = document.getElementById('device-picker-help');
-  if (help) {
-    if (detectedModel && inferred) {
-      help.textContent = `Detected ${detectedModel}. Change it if that is wrong.`;
-    } else if (signals.platform === 'ios' && narrowed) {
-      help.textContent = 'Narrowed to the models with this exact screen. Safari will not say which one, and it decides how much memory narration can use.';
-    } else {
-      help.textContent = 'Optional. It helps most on iPhone, where the browser will not say which model this is.';
-    }
-  }
-  row.hidden = false;
-  return { platform: signals.platform, narrowed };
-}
-window.renderDevicePicker = renderDevicePicker;
-
-// Persisted against a fingerprint of the hardware, so a restored backup cannot
-// carry a claim about a phone that is no longer there.
-export function commitDevicePickerChoice() {
-  const select = document.getElementById('device-picker-select');
-  const signals = currentDeviceSignals();
-  const fingerprint = deviceFingerprint(signals);
-
-  // No picker on screen means nobody was asked, which is not the same as
-  // answering "not sure". The device test can be re-run from Settings, where
-  // this element does not exist -- and clearing the record there threw away the
-  // reader's answer and let geometry alone decide the engine on every re-run.
-  if (!select) return readDeclaredDevice(localStorage, fingerprint);
-
-  // An Android auto-detection is recorded too: it is a detection, not a guess,
-  // and recording it is what lets the ceiling apply on later launches.
-  const raw = String(select.value || '');
-  // The sentinel is a request to widen the list, never a device.
-  const id = (raw === SHOW_ALL_MODELS ? '' : raw) || pickerAutoSelectedId || '';
-  // An explicit "Not sure" DOES clear it: the reader is in front of the control
-  // and has just withdrawn the claim.
-  if (!id) { writeDeclaredDevice(localStorage, '', fingerprint); return null; }
-  return writeDeclaredDevice(localStorage, id, fingerprint);
-}
-window.commitDevicePickerChoice = commitDevicePickerChoice;
-
 export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
   if (diagnosticsInFlight) return diagnosticsInFlight;
   diagnosticsInFlight = (async () => {
@@ -568,14 +420,6 @@ export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
       lowMemoryMode: window.userProfile?.settings?.lowMemoryMode === true,
     });
 
-    // Before the CPU benchmark, not after: a device already saturated by the
-    // benchmark drops frames, and a dropped frame reads as a 60 Hz panel.
-    const refreshHz = await measureRefreshHz();
-    capability.refreshHz = refreshHz;
-    // Whatever the reader chose is committed here rather than at the end, so a
-    // benchmark that fails partway still leaves their answer recorded.
-    const declaredDevice = commitDevicePickerChoice();
-
     const cpuResults = await benchmarkCpu(capability, (threads, index, total) => {
       const percent = 25 + Math.round((index / Math.max(1, total)) * 35);
       setSetupProgress(percent, `Testing WASM x${threads} scaling...`);
@@ -586,11 +430,15 @@ export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
       userAgent: navigator.userAgent || '',
       model: capability.model,
       deviceMemory: capability.deviceMemoryGb,
-      benchmarkPassed: passed,
     });
 
-    setSetupProgress(62, 'Measuring working memory...');
-    const memory = await benchmarkMemoryHeadroom(capability);
+    // Phones are not probed: every supported one holds the engine, and the probe
+    // allocates up to a gigabyte to find that out.
+    let memory = { measured: false, headroomMb: 0, reason: 'Not measured on phones.' };
+    if (capability.platform === 'desktop') {
+      setSetupProgress(62, 'Measuring working memory...');
+      memory = await benchmarkMemoryHeadroom(capability);
+    }
 
     setSetupProgress(70, 'Testing WebGPU FP16 safely...');
     const webgpu = await benchmarkWebGpu(capability);
@@ -615,12 +463,6 @@ export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
     // difference between Pocket's three sessions and Kokoro's one. Record it
     // alongside the backend so first-run setup reports both.
     //
-    // memoryHeadroomMb is the point of the probe above. Without it this call
-    // falls back to screen geometry on iOS, which cannot separate an iPhone
-    // 14 Pro from a 15 Pro -- identical size, identical cores, opposite tiers.
-    // Passing 0 when the probe could not run is deliberate: the policy reads
-    // that as "no measurement" and takes the conservative candidate rather than
-    // treating a failed probe as evidence of a small device.
     // ignoreOverride: a device test MEASURES. Without it this read the reader's
     // manual choice straight back out of storage and reported it as the
     // recommendation ("Chosen in Settings."), so re-running the test always
@@ -634,11 +476,6 @@ export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
       deviceMemory: Number(capability.deviceMemoryGb || navigator.deviceMemory || 0),
       hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
       memoryHeadroomMb: memory.measured ? Number(memory.headroomMb) || 0 : 0,
-      // The claim the reader just made, and the two signals that narrow what
-      // the browser could work out on its own.
-      declaredDeviceId: declaredDevice?.id || '',
-      refreshHz,
-      model: capability.model || '',
       lowMemoryMode: window.userProfile?.settings?.lowMemoryMode === true,
       storage: localStorage,
     });
@@ -651,9 +488,6 @@ export async function runPocketDeviceDiagnostics({ onboarding = false } = {}) {
       narrationEngine: narration.engine,
       narrationEngineReason: narration.reason,
       narrationEngineAutomatic: narration.automatic,
-      declaredDeviceId: declaredDevice?.id || '',
-      declaredDeviceLabel: declaredDevice?.label || '',
-      refreshHz,
       downlinkMbps: readDownlinkMbps(),
       ...selection,
       benchmarkPassed: passed,
@@ -709,7 +543,6 @@ window.deferForDeviceSetup = (resume) => {
   if (window._pocketDeviceSetup) return false;
   resumeDeviceAction = resume;
   document.documentElement.classList.add('calibrating');
-  renderDevicePicker();
   activatePocketModal(document.getElementById('device-setup-modal'), '#device-setup-start-btn');
   return true;
 };

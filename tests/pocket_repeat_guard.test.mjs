@@ -335,13 +335,8 @@ test('unconstrained WASM devices decode through the FP16 Mimi vocoder', async ()
     worker.indexOf('function mimiWasmFilename()'),
   );
   assert.ok(prefer.length > 0, 'the FP16 preference must be findable');
-  // Constrained devices keep INT8 UNLESS the probe measured real headroom: ORT
-  // WASM has no native FP16 kernels, so the weights widen to FP32 in the heap
-  // (~19 MB more than INT8) — which matters on a 4 GB phone and is noise on one
-  // that measured 704 MB.
-  assert.match(prefer, /!constrainedMemoryMode \|\| hasMeasuredHeadroom\(\)/);
-  // There is no FP16 build in the .ort bundle, so that path keeps INT8.
-  assert.match(prefer, /if \(useOrtFormatWasm\) return false;/);
+  // Every supported device. There is no FP16 build in the .ort bundle.
+  assert.match(prefer, /return !useOrtFormatWasm && fullQuality;/);
 
   // The BACKEND must not disqualify it. This read `currentBackend !== 'wasm' ||
   // useOrtFormatWasm`, on the belief that "the WebGPU path picks its Mimi
@@ -386,11 +381,8 @@ test('unconstrained WASM devices decode through the FP16 Mimi vocoder', async ()
     worker.indexOf('const KNOWN_MODEL_FILE_BYTES'),
     worker.indexOf('const MODEL_ASSET_BYTES'),
   );
-  // english_2026-10 only needs the FP16 Mimi size override; the old _pc rebuild
-  // sizes were for english_2026-04 and are no longer fetched.
   assert.ok(sizes.includes("'mimi_decoder_fp16.onnx':"),
     'mimi_decoder_fp16.onnx needs a declared size or progress reports the per-tensor one');
-  assert.doesNotMatch(sizes, /_int8_pc\.onnx/);
 });
 
 test('switching the vocoder busts the narration cache', async () => {
@@ -399,7 +391,7 @@ test('switching the vocoder busts the narration cache', async () => {
   const audio = await readFile(
     new URL('../public/assets/js/audio_core.js', import.meta.url), 'utf8',
   );
-  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv25'/);
+  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv26'/);
 });
 
 test('the Pocket TTS upstream license is recorded with its attribution terms', async () => {
@@ -416,31 +408,25 @@ test('the Pocket TTS upstream license is recorded with its attribution terms', a
 
 // ── Rebuilt decode block ────────────────────────────────────────────────────
 
-test('the WASM decode block uses the english_2026-10 base INT8 file', async () => {
-  // english_2026-10 ships the base INT8 decode block only. The _pc name was the
-  // english_2026-04 per-channel rebuild; chasing it here would 404 twice per load.
+test('the WASM decode block is the per-channel english_2026-10 rebuild', async () => {
+  // The per-tensor build scores 11.36 dB latent SNR, the rebuild 22.85. The move
+  // to english_2026-10 lost it once, with a test here pinning the loss.
   const worker = await readFile(
     new URL('../public/assets/js/pocket_worker.js', import.meta.url), 'utf8',
   );
-  assert.match(worker, /const WASM_BLOCK_FILE = 'flow_lm_decode_block4_int8\.onnx';/);
+  assert.match(worker, /const WASM_BLOCK_FILE = 'flow_lm_decode_block4_int8_pc\.onnx';/);
   assert.match(worker, /const WASM_BLOCK_LEGACY_FILE = 'flow_lm_decode_block4_int8\.onnx';/);
-  assert.doesNotMatch(worker, /const WASM_BLOCK_FILE = 'flow_lm_decode_block4_int8_pc\.onnx';/);
-
   const blockAt = worker.indexOf('const blockResponse = await fetchFirstAvailable([');
-  const fetchBlock = worker.slice(
-    blockAt,
-    worker.indexOf('const bosResponse = await fetchFirstAvailable([', blockAt),
-  );
-  assert.ok(fetchBlock.length > 0, 'the block fetch must still be findable');
+  const fetchBlock = worker.slice(blockAt, worker.indexOf('const bosResponse = await fetchFirstAvailable([', blockAt));
   assert.match(fetchBlock, /wasmModelPaths\(language, wasmBlockFilename\(false\)\)/);
-  assert.match(fetchBlock, /useOrtFormatWasm \? \[\] :/);
+  assert.match(fetchBlock, /wasmModelPaths\(language, WASM_BLOCK_LEGACY_FILE\)/);
 });
 
 test('new latents mean a new cache generation', async () => {
   const audio = await readFile(
     new URL('../public/assets/js/audio_core.js', import.meta.url), 'utf8',
   );
-  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv25'/);
+  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv26'/);
 });
 
 test('the decode-block rebuild is reproducible from a checked-in tool', async () => {
@@ -460,47 +446,7 @@ test('the decode-block rebuild is reproducible from a checked-in tool', async ()
 
 // ── iOS reaches the good path ───────────────────────────────────────────────
 
-test('the fused decode block is gated on measured memory, not on being iOS', async () => {
-  // The iOS exclusions were written when 4 GB iPhones still ran Pocket. They no
-  // longer do: the RAM ladder sends 4 GB to the device voice and 6 GB to Kokoro, so every
-  // iPhone reaching this worker is 8 GB or better — precisely the phones the
-  // gate was excluding from the fused block and the FP16 vocoder.
-  const worker = await readFile(
-    new URL('../public/assets/js/pocket_worker.js', import.meta.url), 'utf8',
-  );
-  const policy = await readFile(
-    new URL('../public/assets/js/pocket_backend_policy.js', import.meta.url), 'utf8',
-  );
 
-  assert.match(policy, /export const FUSED_BLOCK_MIN_HEADROOM_MB = ENGINE_HEADROOM_MB\[POCKET_ENGINE\]/);
-  assert.match(worker, /function hasMeasuredHeadroom\(\) \{[\s\S]*?measuredHeadroomMb >= FUSED_BLOCK_MIN_HEADROOM_MB/);
-
-  // A blanket platform veto must not be what decides it any more.
-  assert.match(worker, /\(!iosWebKit \|\| hasMeasuredHeadroom\(\)\)/);
-  // An unmeasured device reads as unknown, never as roomy.
-  assert.match(worker, /measuredHeadroomMb = Number\(data\.measuredHeadroomMb\) \|\| 0;/);
-
-  // …and the main thread has to actually send the probe's figure.
-  const audio = await readFile(
-    new URL('../public/assets/js/audio_core.js', import.meta.url), 'utf8',
-  );
-  assert.match(audio, /measuredHeadroomMb: readMeasuredHeadroomMb\(localStorage\)/);
-  assert.match(audio, /readMeasuredHeadroomMb,/, 'the helper must be imported');
-});
-
-test('a roomy device gets the FP16 vocoder even in memory-safe mode', async () => {
-  const worker = await readFile(
-    new URL('../public/assets/js/pocket_worker.js', import.meta.url), 'utf8',
-  );
-  const prefer = worker.slice(
-    worker.indexOf('function preferFp16Mimi()'),
-    worker.indexOf('function mimiWasmFilename()'),
-  );
-  assert.ok(prefer.length > 0);
-  assert.match(prefer, /!constrainedMemoryMode \|\| hasMeasuredHeadroom\(\)/);
-  // The .ort bundle still has no FP16 build.
-  assert.match(prefer, /useOrtFormatWasm/);
-});
 
 test('the block session build keeps its memory-safe yield', async () => {
   // iOS now takes this branch, and it sits outside loadModelDescriptor's own
@@ -515,44 +461,31 @@ test('the block session build keeps its memory-safe yield', async () => {
   assert.match(between, /if \(constrainedMemoryMode\) \{[\s\S]*?setTimeout\(resolve, 0\)/);
 });
 
-test('only 8GB-and-up iPhones reach Pocket in the first place', async () => {
-  // This is the fact that makes the change above safe, so it is asserted rather
-  // than assumed. If the boundary ever drops, the gate above needs revisiting.
-  const { RAM_TIER_BOUNDARIES, tierForRamGb } = await import(
-    '../public/assets/js/device_catalog.js'
-  );
-  assert.equal(RAM_TIER_BOUNDARIES.pocketMinGb, 8);
-  assert.equal(tierForRamGb(4), 'webspeech');
-  assert.equal(tierForRamGb(6), 'kokoro');
-  assert.equal(tierForRamGb(8), 'pocket');
-  assert.equal(tierForRamGb(12), 'pocket');
-});
 
 // ── Per-channel rebuilds of the remaining INT8 models ───────────────────────
 
-test('english_2026-10 skips per-channel rebuild filenames that 2026-04 used', async () => {
-  // Per-channel rebuilds were measured for english_2026-04 only. english_2026-10
-  // ships the base INT8 files; offering _pc names would spend two 404s per model.
-  const worker = await readFile(
+test('English loads the per-channel rebuilds, with the originals behind them', async () => {
+  const worker = (await readFile(
     new URL('../public/assets/js/pocket_worker.js', import.meta.url), 'utf8',
-  );
+  )).replace(/\r\n/g, '\n');
   assert.match(worker, /DEFAULT_LANGUAGE = "english_2026-10"/);
-
-  const paths = worker.slice(
-    worker.indexOf('function wasmModelPaths'),
-    worker.indexOf('// Mobile networks fail transiently'),
-  );
-  assert.match(paths, /const upgraded = null;/);
-  assert.match(paths, /const names = upgraded \? \[upgraded, filename\] : \[filename\];/);
-  assert.match(paths, /names\.flatMap/);
-  assert.doesNotMatch(paths, /PER_CHANNEL_MODEL_STEMS\[filename\]/);
+  const stems = worker.slice(worker.indexOf('const PER_CHANNEL_MODEL_STEMS'), worker.indexOf('function wasmModelPaths'));
+  const fn = worker.slice(worker.indexOf('function wasmModelPaths'), worker.indexOf('// Mobile networks fail transiently'));
+  const paths = new Function('useOrtFormatWasm', 'POCKET_ORT_FORMAT_BUNDLE', 'DEFAULT_LANGUAGE', 'MODEL_BASE_URL', 'B2_DIRECT_BASE_URL',
+    `${stems}${fn}\nreturn wasmModelPaths;`)(false, '', 'english_2026-10', 'm/', 'b');
+  const names = (lang, file) => paths(lang, file).map((u) => u.split('/').pop());
+  assert.deepEqual(names('english_2026-10', 'flow_lm_main_int8.onnx'),
+    ['flow_lm_main_int8_pc.onnx', 'flow_lm_main_int8_pc.onnx', 'flow_lm_main_int8.onnx', 'flow_lm_main_int8.onnx']);
+  assert.equal(names('german', 'flow_lm_main_int8.onnx')[0], 'flow_lm_main_int8.onnx');
+  // Measured worse than the original for this model generation (19.11 vs 20.17 dB).
+  assert.equal(names('english_2026-10', 'mimi_decoder_int8.onnx')[0], 'mimi_decoder_int8.onnx');
 });
 
 test('the rebuilt models keep the cache honest', async () => {
   const audio = await readFile(
     new URL('../public/assets/js/audio_core.js', import.meta.url), 'utf8',
   );
-  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv25'/);
+  assert.match(audio, /const POCKET_NARRATION_CACHE_VERSION = 'narrv26'/);
 });
 
 // ── Forced first-run reset ──────────────────────────────────────────────────

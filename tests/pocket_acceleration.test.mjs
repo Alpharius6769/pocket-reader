@@ -95,19 +95,6 @@ test('the per-frame flow graph is lazy when the WASM block core is available', a
 // because only iOS is barred from the optional decode block and sending Android
 // down the split path would load both (202 MB). See the scoping guard in
 // mobile_engine_reliability.test.mjs.
-test('constrained non-iOS keeps the weight-shared unified WASM core', async () => {
-  const worker = await read('public/assets/js/pocket_worker.js');
-  assert.match(worker, /flow_lm_unified_block4_int8\.onnx/);
-  assert.match(worker, /preferUnifiedWasmCore/);
-  assert.ok(worker.includes('&& constrainedMemoryMode') && worker.includes('&& !iosWebKit;'),
-    'unified must be gated on constrained AND not-iOS');
-  assert.doesNotMatch(worker, /&& \(iosWebKit \|\| constrainedMemoryMode\);/,
-    'iOS must no longer be routed to the unified core');
-  assert.match(worker, /flowLmUnifiedSession\.run/);
-  assert.match(worker, /decode_mode/);
-  assert.match(worker, /wasm-unified-block4/);
-  assert.match(worker, /Unified WASM core unavailable; using split sessions/);
-});
 
 test('WebGPU core sessions do not permit mixed WASM fallback', async () => {
   const worker = await read('public/assets/js/pocket_worker.js');
@@ -168,7 +155,7 @@ test('mobile auto defaults to threaded WASM; WebGPU remains Settings opt-in', as
   assert.match(audio, /wasmReferenceRtf: _pocketBackendRuntime\.wasmReferenceRtf/);
   // Full ?v= form on purpose: a bare version string is invisible to
   // check_module_versions.mjs, so this pin silently rotted past a bump.
-  assert.match(audio, /pocket_worker\.js\?v=pocket-worker-v144/);
+  assert.match(audio, /pocket_worker\.js\?v=pocket-worker-v149/);
   assert.match(worker, /wasmReferenceRtf/);
   assert.match(worker, /releaseAllSessions/);
   assert.match(worker, /wasm_rtf_sample/);

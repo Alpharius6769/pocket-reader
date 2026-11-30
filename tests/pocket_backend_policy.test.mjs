@@ -127,17 +127,12 @@ test('device setup and backend preference remain device-local', () => {
   assert.equal(readPocketDeviceBackendPreference(storage), 'webgpu');
 });
 
-test('soft support floor covers iPhone 13 Pro and comparable Android flagships', () => {
-  assert.equal(classifyPocketDeviceSupport({ platform: 'ios', model: 'iPhone14,2' }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'ios', model: 'iPhone14,5' }).status, 'below-floor');
-  assert.equal(classifyPocketDeviceSupport({ platform: 'ios' }).status, 'unverified');
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Pixel 6', deviceMemory: 8 }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'SM-G991U', deviceMemory: 8 }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Snapdragon 8 Gen 2', deviceMemory: 8 }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Exynos 2100', deviceMemory: 8 }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Dimensity 9000', deviceMemory: 8 }).officiallySupported, true);
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Unknown', deviceMemory: 8, benchmarkPassed: true }).status, 'benchmark-qualified');
-  assert.equal(classifyPocketDeviceSupport({ platform: 'android', model: 'Unknown', deviceMemory: 4 }).awayModeRecommended, true);
+test('the support floor reaches the policy', () => {
+  const at = (model, deviceMemory = 8) => classifyPocketDeviceSupport({ platform: 'android', model, deviceMemory, storage: null }).status;
+  assert.equal(at('Pixel 9'), 'supported');
+  assert.equal(at('Pixel 6'), 'unsupported');
+  assert.equal(at('Unknown', 4), 'unsupported');
+  assert.equal(classifyPocketDeviceSupport({ platform: 'ios', userAgent: 'iPhone', screenWidth: 402, screenHeight: 874, storage: null }).status, 'supported');
 });
 
 test('first-run selection chooses measured WASM width; WebGPU only on desktop', () => {
@@ -383,7 +378,6 @@ test('optimistic WebGPU auto-start is disabled; Pixel 6 Pro stays on WASM x4', (
   const iosUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
   const pixelUa = 'Mozilla/5.0 (Linux; Android 14; Pixel 6 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36';
   const motoUa = 'Mozilla/5.0 (Linux; Android 14; moto g power 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36';
-  const pixelAUa = 'Mozilla/5.0 (Linux; Android 14; Pixel 6a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36';
   // Candidate helpers remain for diagnostics / Settings opt-in, but preference is off.
   assert.equal(isMobileWebGpuOptimisticCandidate({ userAgent: iosUa, crossOriginIsolated: true, hardwareConcurrency: 4 }), false);
   assert.equal(isMobileWebGpuOptimisticCandidate({
@@ -397,7 +391,6 @@ test('optimistic WebGPU auto-start is disabled; Pixel 6 Pro stays on WASM x4', (
   }), false);
   assert.equal(isMobileWebGpuOptimisticCandidate({ userAgent: pixelUa, crossOriginIsolated: true, hardwareConcurrency: 8, memoryGb: 8 }), true);
   assert.equal(isMobileWebGpuOptimisticCandidate({ userAgent: motoUa, crossOriginIsolated: true, hardwareConcurrency: 8, memoryGb: 8 }), false);
-  assert.equal(isMobileWebGpuOptimisticCandidate({ userAgent: pixelAUa, crossOriginIsolated: true, hardwareConcurrency: 8, memoryGb: 8 }), false);
   // Flagship Pixel on auto: do NOT start on WebGPU (policy flag off).
   assert.equal(shouldPreferOptimisticWebGpu({
     preference: 'auto', eligible: true, userAgent: pixelUa, crossOriginIsolated: true, hardwareConcurrency: 8, memoryGb: 8,

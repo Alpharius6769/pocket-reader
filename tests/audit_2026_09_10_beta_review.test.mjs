@@ -36,30 +36,3 @@ test('the JSON backup is a Blob download without story text or avatar', async ()
 
 // ── The iPhone 13 Pro Max is a Pocket device (product decision) ─────────────
 
-test('an iPhone 13 Pro Max reaches Pocket, and its screen-mates do not by default', async () => {
-  const policy = await import('../public/assets/js/pocket_backend_policy.js');
-  const catalog = await import('../public/assets/js/device_catalog.js');
-  const ios = (signals) => policy.classifyIosNarrationTier(signals);
-
-  // Declared in the first-run picker: Pocket, unless the probe vetoes it.
-  assert.equal(ios({ declaredDeviceId: 'iphone-13-pro-max' }).engine, 'pocket');
-  assert.equal(ios({ declaredDeviceId: 'iphone-13-pro-max', memoryHeadroomMb: 900 }).engine, 'pocket');
-  assert.equal(ios({ declaredDeviceId: 'iphone-13-pro-max', memoryHeadroomMb: 500 }).engine, 'kokoro',
-    'the measurement stays a veto');
-
-  // Undeclared: 120 Hz at 428x926 is the 13 Pro Max and nothing else.
-  const models = catalog.tiersForGeometry('428x926').models;
-  assert.deepEqual(catalog.refreshRateNarrows(models, 120).map((entry) => entry.id), ['iphone-13-pro-max']);
-  const promotion = ios({ screenWidth: 428, screenHeight: 926, refreshHz: 120 });
-  assert.equal(promotion.engine, 'pocket');
-  assert.equal(promotion.confident, true);
-
-  // Without that, the 12 Pro Max and 14 Plus keep the size Kokoro-first.
-  assert.equal(ios({ screenWidth: 428, screenHeight: 926 }).engine, 'kokoro');
-  assert.equal(ios({ screenWidth: 428, screenHeight: 926, refreshHz: 60 }).engine, 'kokoro');
-
-  // An override must name a real tier.
-  for (const entry of catalog.DEVICE_CATALOG) {
-    if (entry.tier) assert.ok(['kitten', 'kokoro', 'pocket'].includes(entry.tier), entry.id);
-  }
-});

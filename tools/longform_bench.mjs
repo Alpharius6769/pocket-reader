@@ -33,14 +33,18 @@
 //                         streaming path a cold desktop Play press uses
 //   --no-abtest           skip the respelling A/B
 //   --fixture <path>      chapter text (default tools/bench/fixture_chapter.txt)
+//   --models <dir>        serve model files found in this folder instead of the published
+//                         ones (matched by file name, english bundle only); a file listed in
+//                         <dir>/absent.txt answers 404. For scoring a build before uploading it
 //   --chrome <path>       Chrome executable (default: system Chrome, else Playwright Chromium)
 //   --out <dir>           explicit output directory
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeSamples, readWav, prosodyVector, rollingDrift, median, FRAME_RATE_HZ, DRIFT_UNITS } from './bench/audio_analysis.mjs';
 import { RESPELLING_PAIRS, patchNaturalSpelling } from './bench/respelling_pairs.mjs';
@@ -64,6 +68,7 @@ function parseArgs(argv) {
     stream: true,
     abtest: true,
     fixture: join(here, 'bench', 'fixture_chapter.txt'),
+    models: '',
     chrome: '',
     out: '',
   };
@@ -84,6 +89,7 @@ function parseArgs(argv) {
     else if (key === '--threads') options.threads = Math.max(1, Number(value) || 2);
     else if (key === '--emotion-mode') options.emotionMode = value;
     else if (key === '--seed') options.seed = String(value);
+    else if (key === '--models') options.models = value;
     else if (key === '--fixture') options.fixture = resolve(value);
     else if (key === '--chrome') options.chrome = resolve(value);
     else if (key === '--out') options.out = resolve(value);
@@ -190,7 +196,7 @@ if (options.abtest) mkdirSync(join(outDir, 'ab'), { recursive: true });
 const { chromium } = loadPlaywright();
 const systemChrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const chromePath = options.chrome || (existsSync(systemChrome) ? systemChrome : '');
-const browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
+const browser = await chromium.launch({ headless: true, args: options.models ? ['--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'] : [], ...(chromePath ? { executablePath: chromePath } : {}) });
 const cdp = await browser.newBrowserCDPSession();
 const context = await browser.newContext();
 
@@ -236,6 +242,36 @@ await context.route(`${productionOrigin}/**`, async (route) => {
     return send(String(error?.message || error), 'text/plain', 500);
   }
 });
+
+// Candidate models are streamed from a loopback server: a 380 MB file does not
+// fit through Playwright's own route.fulfill().
+let modelServer = null;
+if (options.models) {
+  const dir = resolve(options.models);
+  const absentFile = join(dir, 'absent.txt');
+  const absent = new Set(existsSync(absentFile) ? readFileSync(absentFile, 'utf8').split(/\s+/).filter(Boolean) : []);
+  modelServer = createServer((request, response) => {
+    const file = join(dir, basename(new URL(request.url, 'http://x').pathname));
+    if (!existsSync(file)) { response.writeHead(404).end(); return; }
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': statSync(file).size,
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+    });
+    createReadStream(file).pipe(response);
+  });
+  await new Promise((done) => modelServer.listen(0, '127.0.0.1', done));
+  const { port } = modelServer.address();
+  await context.route(/english_2026-10\/[^/]+$/, (route) => {
+    const name = basename(new URL(route.request().url()).pathname);
+    const cors = { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' };
+    if (absent.has(name)) return route.fulfill({ status: 404, headers: cors, body: '' });
+    if (!existsSync(join(dir, name))) return route.fallback();
+    log(`model override: ${name}`);
+    return route.fulfill({ status: 302, headers: { ...cors, Location: `http://127.0.0.1:${port}/${name}` }, body: '' });
+  });
+}
 
 async function openHarness() {
   const page = await context.newPage();
@@ -363,6 +399,7 @@ if (options.abtest) {
 }
 
 await browser.close();
+modelServer?.close();
 
 // ── Derived metrics ─────────────────────────────────────────────────────────
 const PARAGRAPH_GAP_SEC = 0; // the worker already appends the 0.5 s paragraph pause to the audio

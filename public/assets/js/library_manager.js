@@ -1,11 +1,11 @@
 import { animate, stagger } from './motion_lite.js';
-import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v64';
+import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v70';
 import {
   DEFAULT_POCKET_PLAYBACK_SPEED,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
   normalizePronunciationOverrides as normalizeTtsPronunciationOverrides,
 } from './tts_pronunciation_core.js?v=pron-v39';
-import { profileHash, storyKeyFor, mergeClockedMap, shrinkProfileToFit } from './library_core.js?v=library-core-v4';
+import { profileHash, storyKeyFor, mergeClockedMap, shrinkProfileToFit } from './library_core.js?v=library-core-v8';
 import { prLocal, prSession } from './safe_storage.js?v=safe-storage-v1';
 
 // --- DATA DEFINITIONS (Attached to window for cross-module access) ---

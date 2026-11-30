@@ -1,6 +1,6 @@
 import './app.css';
 import './desktop.css';
-import { mount } from 'svelte';
+import { mount, unmount } from 'svelte';
 import { derived } from 'svelte/store';
 import { initLayout, type Layout } from './lib/layout';
 import { settings } from './lib/stores/settings';
@@ -10,6 +10,7 @@ import { MockBridge } from './lib/core/bridge.mock';
 import { createRealBridge } from './lib/core/bridge.real';
 import { connectStores } from './lib/stores/wire';
 import { applyDeepLink } from './lib/devlinks';
+import DeviceGate from './lib/components/DeviceGate.svelte';
 import { keepStorage, watchInstall } from './lib/install';
 
 declare global {
@@ -80,5 +81,14 @@ await applyDeepLink(location.hash, params);
 if (!useMock) void keepStorage();
 
 // The start screen from index.html is plain markup inside #app; mount() appends.
-document.getElementById('app')!.replaceChildren();
-mount(App, { target: document.getElementById('app')!, props: { sim } });
+const target = document.getElementById('app')!;
+// A phone below the floor gets a page that says so and nothing else.
+const support = await bridge.deviceSupport().catch(() => null);
+if (support && support.status !== 'supported') {
+  target.replaceChildren();
+  await new Promise<void>((resolve) => {
+    const gate = mount(DeviceGate, { target, props: { support, onsupported: () => { void unmount(gate).then(resolve); } } });
+  });
+}
+target.replaceChildren();
+mount(App, { target, props: { sim } });

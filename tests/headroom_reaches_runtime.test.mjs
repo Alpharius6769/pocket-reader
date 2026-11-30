@@ -45,18 +45,12 @@ const resolveIos = (storage, w = 393, h = 852) => policy.selectNarrationEngine({
 });
 
 test('a later page load reads the measurement back out of the stored record', () => {
-  // No memoryHeadroomMb is passed here, exactly as _resolveActiveEngine does.
-  const fifteenPro = resolveIos(storageWith(record(900)));
-  assert.equal(fifteenPro.engine, 'pocket');
-  assert.equal(fifteenPro.confident, true);
-  assert.match(fifteenPro.reason, /measured 900 MB/);
-
-  const fourteenPro = resolveIos(storageWith(record(500)));
-  assert.equal(fourteenPro.engine, 'kokoro', 'the same geometry with less room stays down a tier');
-
-  // And one tier lower, where the 12/13 pair sits.
-  assert.equal(resolveIos(storageWith(record(500)), 390, 844).engine, 'kokoro');
-  assert.equal(resolveIos(storageWith(record(300)), 390, 844).engine, 'webspeech');
+  // Computers only: a supported phone is given Pocket without being measured.
+  const desktop = (headroom) => policy.selectNarrationEngine({ capability: { platform: 'desktop' }, storage: storageWith(record(headroom)) });
+  assert.equal(desktop(900).engine, 'pocket');
+  assert.match(desktop(900).reason, /measured 900 MB/);
+  assert.equal(desktop(500).engine, 'kokoro');
+  assert.equal(resolveIos(storageWith(record(300))).engine, 'pocket');
 });
 
 test('an explicit measurement still wins over the stored one', () => {
@@ -69,20 +63,6 @@ test('an explicit measurement still wins over the stored one', () => {
   }).engine, 'pocket');
 });
 
-test('no measurement means the conservative floor, never an optimistic guess', () => {
-  // Absent, unmeasured, and malformed records must all read as "unknown" rather
-  // than as evidence of a large device.
-  for (const storage of [
-    storageWith(null),
-    storageWith(record(900, false)),
-    storageWith({ version: 2, completedAt: Date.now() }),
-    storageWith({ version: 1, completedAt: Date.now(), memory: { measured: true, headroomMb: 900 } }),
-  ]) {
-    const decision = resolveIos(storage);
-    assert.equal(decision.engine, 'kokoro', 'the 393x852 bucket floors at Kokoro');
-    assert.equal(decision.confident, false, 'and must not claim it measured anything');
-  }
-});
 
 test('readMeasuredHeadroomMb survives every hostile storage it can be handed', () => {
   assert.equal(policy.readMeasuredHeadroomMb(storageWith(record(900))), 900);

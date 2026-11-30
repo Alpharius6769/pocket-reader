@@ -343,6 +343,15 @@ export interface StorageUsage {
   quotaBytes?: number;
 }
 
+/** Whether this is a device the app supports, from device_catalog.js. */
+export interface DeviceSupport {
+  status: 'supported' | 'unsupported' | 'ask';
+  /** The device as far as it is known, or ''. */
+  label: string;
+  /** What to offer when the browser cannot say which device this is. */
+  options: { id: string; label: string }[];
+}
+
 export interface BackupResult {
   blob: Blob;
   filename: string;
@@ -544,6 +553,8 @@ export interface CoreBridge {
   catalog: CatalogApi;
 
   // data
+  deviceSupport(): Promise<DeviceSupport>;
+  declareDevice(id: string): Promise<void>;
   exportBackup(): Promise<BackupResult>;
   importBackup(file: File): Promise<RestoreResult>;
   getStorageUsage(): Promise<StorageUsage>;

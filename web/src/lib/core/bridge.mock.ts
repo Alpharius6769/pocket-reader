@@ -657,6 +657,12 @@ export class MockBridge implements CoreBridge {
 
   /* ------------------------------------------------------------ data */
 
+  async deviceSupport() {
+    return { status: 'supported' as const, label: '', options: [] };
+  }
+
+  async declareDevice() {}
+
   async exportBackup() {
     await this.wait(800);
     const json = JSON.stringify({ settings: this.settings, library: this.entries });

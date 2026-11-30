@@ -6,7 +6,6 @@ import {
   normalizeForPocketTts,
 } from './tts_pronunciation_core.js?v=pron-v39';
 import {
-  FUSED_BLOCK_MIN_HEADROOM_MB,
   POCKET_ORT_VERSION,
   POCKET_CALIBRATION_VERSION,
   POCKET_ACCELERATION_VERSION,
@@ -22,7 +21,7 @@ import {
   selectWebGpuVariant,
   shouldDemoteWebGpuSustained,
   POCKET_WEBGPU_WASM_PARITY_RATIO,
-} from './pocket_backend_policy.js?v=backend-v64';
+} from './pocket_backend_policy.js?v=backend-v70';
 import {
   POCKET_PERFORMANCE_POLICY_VERSION,
   computePocketFrameBudget,
@@ -83,12 +82,10 @@ const WEBGPU_MIMI_ROLE = 'mimi_decoder_fp16';
 // 80 ms of audio, so the vocoder stage moves from 0.20 to 0.245 RTF and the
 // flow-LM continues to dominate the paragraph.
 //
-// Devices that have not MEASURED real headroom stay on INT8. ORT WASM has no
-// native FP16 kernels, so the weights are widened to FP32 in the heap; the file
-// is smaller but the resident session is larger, and that is the wrong trade on
-// a phone whose jetsam limit is already the binding constraint. See
-// preferFp16Mimi: memory-safe mode alone no longer disqualifies a device, a
-// missing or too-small measurement does.
+// ORT WASM has no native FP16 kernels, so the weights are widened to FP32 in the
+// heap: the resident session costs about 19 MB more than INT8. Every phone the
+// app supports has 8 GB, so nothing is asked to decode through INT8 for memory.
+// It is used only after the full-quality set has failed here: see fullQuality.
 const WASM_MIMI_FP16_FILE = 'mimi_decoder_fp16.onnx';
 // Byte sizes for the files that are not the per-tensor originals, keyed by
 // filename so download progress reports what is actually being fetched.
@@ -494,10 +491,11 @@ let wasmBlockBosSequence = null;
 // quantizer rewrites Gemm to MatMul itself and gets it wrong on this graph, so
 // the 92 Gemm nodes are folded to MatMul + Add before quantizing. See the
 // maintainer tool for the exact recipe.)
-// english_2026-10 ships the base INT8 block only. The _pc name was the
-// english_2026-04 per-channel rebuild; prefer the base file so we do not spend
-// a 404 on every cold start.
-const WASM_BLOCK_FILE = 'flow_lm_decode_block4_int8.onnx';
+// Lost and restored: the move to english_2026-10 (2026-11-21) rebuilt this graph
+// per-tensor again (11.36 dB), which undid the paragraph above. The per-channel
+// rebuild of the 2026-10 weights scores 22.85 dB (2026-11-30). Any new model
+// generation needs the rebuild too: tools/rebuild_pocket_int8.py.
+const WASM_BLOCK_FILE = 'flow_lm_decode_block4_int8_pc.onnx';
 const WASM_BLOCK_LEGACY_FILE = 'flow_lm_decode_block4_int8.onnx';
 const WASM_BLOCK_ORT_FILE = 'flow_lm_decode_block4_int8.ort';
 const WASM_UNIFIED_BLOCK_FILE = 'flow_lm_unified_block4_int8.onnx';
@@ -543,9 +541,9 @@ const MAX_CONDITIONED_VOICES = 4;
 // runGenerationPipeline is actively reading.
 let generatingVoiceName = null;
 let constrainedMemoryMode = false;
-// The memory probe's measured figure, forwarded by the main thread. 0 means the
-// probe never ran, which is treated as "unknown", not as "plenty".
-let measuredHeadroomMb = 0;
+// False only when loading the full-quality set has already cost this device the
+// page (see _beginPocketLoad in audio_core) or the reader asked for low memory.
+let fullQuality = true;
 // Platform resolved by the main thread and delivered in the init message.
 // The worker must NOT re-sniff this: WorkerNavigator exposes no maxTouchPoints,
 // so a worker-side check cannot tell a stock iPad (desktop "Macintosh" UA) from
@@ -593,21 +591,6 @@ function wasmModelFilename(role) {
   return useOrtFormatWasm ? ORT_FORMAT_MODEL_STEMS[role] : MODEL_STEMS[role];
 }
 
-// Enough MEASURED working memory to afford the heavy, higher-fidelity path.
-//
-// This exists because "is this iOS" was doing the job and had stopped being the
-// right question. The iOS exclusions were written when 4 GB iPhones still ran
-// Pocket; they no longer do -- the RAM ladder sends 4 GB to the device voice and 6 GB to
-// Kokoro, so every iPhone that reaches this worker is 8 GB or better. The gate
-// was excluding precisely the phones that can afford the good path.
-//
-// constrainedMemoryMode stays on for iOS regardless: the yields between session
-// creations and the largest-session-first ordering are cheap insurance and are
-// not what this decides.
-function hasMeasuredHeadroom() {
-  return measuredHeadroomMb >= FUSED_BLOCK_MIN_HEADROOM_MB;
-}
-
 // Whether this session should fetch the higher-fidelity Mimi decoder. There is
 // no FP16 build in the .ort bundle, so that path keeps INT8 regardless.
 //
@@ -624,11 +607,7 @@ function hasMeasuredHeadroom() {
 // WebGPU is also the least likely place to be short of memory: it is desktops
 // and flagship phones, and the FP16 weights land in the WASM heap either way.
 function preferFp16Mimi() {
-  if (useOrtFormatWasm) return false;
-  // A measured-roomy device gets the better vocoder even in constrained mode:
-  // ORT WASM widens FP16 weights to FP32 in the heap, ~19 MB more resident than
-  // INT8, which is noise against a device that measured 704 MB.
-  return !constrainedMemoryMode || hasMeasuredHeadroom();
+  return !useOrtFormatWasm && fullQuality;
 }
 
 function mimiWasmFilename() {
@@ -650,11 +629,13 @@ function wasmBlockFilename(unified = false) {
 //                     per-tensor    per-channel
 //   flow_lm_main        15.66 dB      26.06 dB     (prefill / conditioning)
 //   flow_lm_flow        24.14 dB      33.15 dB     (per-frame flow network)
-//   mimi_decoder        20.49 dB      22.72 dB     (vocoder, INT8 fallback path)
+// For english_2026-10 the same rebuild measures (2026-11-30):
 //
-// Sizes barely move -- per-channel adds one scale per output channel -- and the
-// rebuilt Mimi is 6 MB SMALLER. FP16 Mimi still beats every INT8 build of it by
-// a mile (64.20 dB), so this only matters where FP16 is not affordable.
+//   flow_lm_main        17.25 dB      28.39 dB
+//   flow_lm_flow        23.33 dB      31.28 dB
+//   mimi_decoder        20.17 dB      19.11 dB     (worse, so not used)
+//
+// The vocoder is FP16 (60.33 dB); its INT8 build is only a fallback.
 // Two renders that differ only in which Mimi ran should agree closely: the two
 // decoders carry the same weights, and FP16 rounding against a threaded-WASM
 // reference is a small perturbation. 20 dB is far below anything rounding
@@ -670,7 +651,6 @@ const MIMI_FIDELITY_MIN_CONTROL_DB = 30;
 const PER_CHANNEL_MODEL_STEMS = Object.freeze({
   'flow_lm_main_int8.onnx': 'flow_lm_main_int8_pc.onnx',
   'flow_lm_flow_int8.onnx': 'flow_lm_flow_int8_pc.onnx',
-  'mimi_decoder_int8.onnx': 'mimi_decoder_int8_pc.onnx',
 });
 
 function wasmModelPaths(language, filename) {
@@ -681,10 +661,9 @@ function wasmModelPaths(language, filename) {
   // rather than at each call site means every loader -- the descriptor list,
   // ensureFlowLmMainSession, ensureFlowLmFlowSession -- gets both for free.
   //
-  // Per-channel rebuilds were measured for english_2026-04 only. english_2026-10
-  // ships the base INT8 files; offering the _pc names would spend two 404s per
-  // model before landing on the file that was always going to serve.
-  const upgraded = null;
+  // Only the English bundle has rebuilds; offering the names elsewhere would
+  // spend two 404s per model before reaching the file that was going to serve.
+  const upgraded = language === DEFAULT_LANGUAGE ? PER_CHANNEL_MODEL_STEMS[filename] : null;
   const names = upgraded ? [upgraded, filename] : [filename];
   return names.flatMap((name) => [
     `${MODEL_BASE_URL}Pocket%20TTS%20Onnx/${bundle}/${name}`,
@@ -2586,7 +2565,6 @@ async function loadBundle(language, {
 
   const gpuBlockFilename = webGpuBundleMetadata?.model_files?.[WEBGPU_BLOCK_ROLE];
   const gpuMimiFilename = webGpuBundleMetadata?.model_files?.[WEBGPU_MIMI_ROLE];
-  const iosWebKit = isIosClient();
   // Memory-first core selection on constrained devices.
   //
   // The unified block4 graph folds the AR core, the one-step flow network and
@@ -2618,10 +2596,10 @@ async function loadBundle(language, {
   // resident, far worse than the 126 MB it has today. iOS is the only platform
   // barred from that extra block, which is what makes the split path a genuine
   // reduction there and a regression anywhere else.
-  const preferUnifiedWasmCore = currentBackend === 'wasm'
-    && language === DEFAULT_LANGUAGE
-    && constrainedMemoryMode
-    && !iosWebKit;
+  //
+  // english_2026-10 publishes no unified graph, so asking for it cost four 404s
+  // and then left the device on the per-frame path with no decode block at all.
+  const preferUnifiedWasmCore = false;
   if (currentBackend === 'webgpu' && !gpuMimiFilename) {
     throw new Error('The WebGPU bundle is missing its benchmark Mimi candidate.');
   }
@@ -2844,7 +2822,7 @@ async function loadBundle(language, {
       sessionCreationMs += performance.now() - mainStart;
     }
   } else if (currentBackend === 'wasm' && resolveWasmThreadCount() >= 2
-             && (!iosWebKit || hasMeasuredHeadroom())) {
+             && fullQuality) {
     try {
       const blockResponse = await fetchFirstAvailable([
         ...wasmModelPaths(language, wasmBlockFilename(false)),
@@ -3539,7 +3517,7 @@ self.onmessage = async (e) => {
         ? data.clientPlatform
         : detectMobilePlatform(self.navigator?.userAgent || '');
       constrainedMemoryMode = data.constrainedMemoryMode === true || isIosClient();
-      measuredHeadroomMb = Number(data.measuredHeadroomMb) || 0;
+      fullQuality = data.fullQuality !== false;
       requestedBackend = normalizePocketBackend(data.backendPreference);
       requestedWasmThreadCount = Number(data.wasmThreadCount) || 0;
       wasmReferenceRtf = Number(data.wasmReferenceRtf) || 0;

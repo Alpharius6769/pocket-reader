@@ -2,9 +2,13 @@
 // Writes to window so all downstream ES modules read a single source of truth.
 import {
   isMobileLikePlatform,
+  classifyPocketDeviceSupport,
+  deviceFingerprint,
+  detectMobilePlatform,
   selectNarrationEngine,
+  writeDeclaredDevice,
   NARRATION_ENGINE_TIERS,
-} from './pocket_backend_policy.js?v=backend-v64';
+} from './pocket_backend_policy.js?v=backend-v70';
 
 const _prLogicalCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 2;
 // Routed through the shared platform helper so a stock iPad — which reports a
@@ -408,6 +412,27 @@ window.getNarrationEngineDecision = function getNarrationEngineDecision() {
     return { engine: 'pocket', automatic: true, reason: '' };
   }
 };
+// The device check the app makes before it opens (DeviceGate.svelte).
+window.checkPocketDeviceSupport = async function checkPocketDeviceSupport() {
+  let model = '';
+  try { model = (await navigator.userAgentData?.getHighEntropyValues?.(['model']))?.model || ''; } catch (_) {}
+  return classifyPocketDeviceSupport({
+    userAgent: navigator.userAgent || '',
+    model,
+    deviceMemory: Number(navigator.deviceMemory || 0),
+    storage: localStorage,
+  });
+};
+window.declarePocketDevice = function declarePocketDevice(id) {
+  writeDeclaredDevice(localStorage, id, deviceFingerprint({
+    platform: detectMobilePlatform(navigator.userAgent || ''),
+    screenWidth: Number(window.screen?.width || 0),
+    screenHeight: Number(window.screen?.height || 0),
+    devicePixelRatio: Number(window.devicePixelRatio || 0),
+    hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
+  }));
+};
+
 try {
   const decision = window.getNarrationEngineDecision();
   window.Diagnostics?.log?.('INFO', 'Narration engine resolved at startup', decision);

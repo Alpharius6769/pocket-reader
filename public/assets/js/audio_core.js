@@ -1,4 +1,4 @@
-import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v59';
+import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v63';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -51,8 +51,10 @@ import {
   readPocketDeviceBackendPreference,
   readPocketDeviceSetup,
   wasmThreadCandidates,
-  readMeasuredHeadroomMb,
-} from './pocket_backend_policy.js?v=backend-v64';
+  POCKET_LIGHT_AFTER_LOST_LOADS,
+  POCKET_LOAD_MARK_KEY,
+  readLostPocketLoads,
+} from './pocket_backend_policy.js?v=backend-v70';
 import {
   POCKET_PERFORMANCE_POLICY_VERSION,
   shouldRetryPocketQuality,
@@ -67,6 +69,38 @@ window._neuralState = () => neuralState;
 let neuralStateChangedAt = Date.now();
 window._neuralStateAgeMs = () => Date.now() - neuralStateChangedAt;
 window._pocketLoadTelemetry = { progress: 0, lastProgressAt: 0, loadedBytes: 0, totalBytes: 0, asset: null };
+
+// ── Full-quality models, with a way back ─────────────────────────────────────
+// WebKit kills a page that asks for too much memory without raising anything a
+// script can see. So a load in progress leaves a mark, an orderly exit or a
+// finished load clears it, and a mark still there at the next load means the
+// last one took the page down. Twice, and this device uses the lighter set.
+let _pocketLoadMarked = false;
+function _readPocketLoadMark() {
+  try { return JSON.parse(localStorage.getItem(POCKET_LOAD_MARK_KEY) || 'null') || {}; } catch (_) { return {}; }
+}
+function _writePocketLoadMark(mark) {
+  try { localStorage.setItem(POCKET_LOAD_MARK_KEY, JSON.stringify(mark)); } catch (_) {}
+}
+function _beginPocketLoad() {
+  const mark = _readPocketLoadMark();
+  const lost = (Number(mark.lost) || 0) + (mark.pending ? 1 : 0);
+  _pocketLoadMarked = true;
+  _writePocketLoadMark({ pending: true, lost });
+}
+function _endPocketLoad(finished) {
+  if (!_pocketLoadMarked) return;
+  _pocketLoadMarked = false;
+  const lost = Number(_readPocketLoadMark().lost) || 0;
+  // A full-quality load that finished settles it. One that finished on the
+  // lighter set proves only that the lighter set fits.
+  _writePocketLoadMark({ pending: false, lost: finished === true && lost < POCKET_LIGHT_AFTER_LOST_LOADS ? 0 : lost });
+}
+window.addEventListener('pagehide', () => _endPocketLoad(false));
+function _pocketFullQuality() {
+  if (window.userProfile?.settings?.lowMemoryMode === true) return false;
+  return readLostPocketLoads(localStorage) < POCKET_LIGHT_AFTER_LOST_LOADS;
+}
 
 let _pocketDeviceCapability = classifyPocketDeviceCapability({
   userAgent: navigator.userAgent || '',
@@ -157,7 +191,8 @@ const POCKET_EMOTION_PATTERN = new RegExp(`_(${POCKET_ALL_EMOTIONS.join('|')})$`
 // the waveform, so nothing cached under an older generation may be replayed.
 // narrv24: english_2026-10 (~110M) ready-made Kyutai voices, preset temp 0.3.
 // narrv25: every per-emotion temperature +0.015 (a little more expression).
-const POCKET_NARRATION_CACHE_VERSION = 'narrv25';
+// narrv26: per-channel english_2026-10 models everywhere, FP16 vocoder on phones.
+const POCKET_NARRATION_CACHE_VERSION = 'narrv26';
 const POCKET_BACKEND_CACHE_VERSION = 'backendv2';
 // Kokoro's render-shape version. Bump whenever anything that changes the audio
 // for the same (text, voice) changes: the chunk cap, the clause rejoin, the
@@ -1553,6 +1588,7 @@ async function _loadPocketEngineOnce(options = {}) {
 
   _setNeuralState('loading');
   try { localStorage.setItem(POCKET_TTS_INIT_PENDING_KEY, String(Date.now())); } catch (_) {}
+  if (engine === 'pocket') _beginPocketLoad();
   window._pocketLoadTelemetry = { progress: 0, lastProgressAt: Date.now(), loadedBytes: 0, totalBytes: 0, asset: null };
   _engineReadyPromise = new Promise(resolve => {
     _engineReadyResolve = resolve;
@@ -1636,7 +1672,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // resolves consistently from every static-app route.
         const WORKER_SCRIPTS = {
           kokoro: 'assets/js/kokoro_worker.js?v=kokoro-v59',
-          pocket: 'assets/js/pocket_worker.js?v=pocket-worker-v144',
+          pocket: 'assets/js/pocket_worker.js?v=pocket-worker-v149',
         };
         const workerScript = new URL(
           WORKER_SCRIPTS[engine] || WORKER_SCRIPTS.pocket, document.baseURI,
@@ -2053,11 +2089,9 @@ async function _loadPocketEngineOnce(options = {}) {
           mimiProvider: _pocketBackendRuntime.mimiProvider,
           gpuSyncGroupBlocks: _pocketBackendRuntime.gpuSyncGroupBlocks,
           constrainedMemoryMode: window.isPocketDeviceMemorySafeMode?.() !== false,
-          // The probe's own figure, not a tier assignment. The worker uses it to
-          // decide whether this device can afford the fused decode block and the
-          // FP16 vocoder -- questions that "is this iOS" was standing in for, and
-          // answered wrongly once 4 GB iPhones stopped reaching Pocket at all.
-          measuredHeadroomMb: readMeasuredHeadroomMb(localStorage),
+          // Every supported phone has the memory for the full-quality models;
+          // this is false only when loading them has already lost the page here.
+          fullQuality: _pocketFullQuality(),
           // Resolved here because WorkerNavigator has no maxTouchPoints, so the
           // worker cannot distinguish an iPad from a Mac on its own.
           clientPlatform: detectMobilePlatform(navigator.userAgent || ''),
@@ -2103,6 +2137,7 @@ async function _loadPocketEngineOnce(options = {}) {
     clearTimeout(engineLoadTimerId);
     _setPlayBtnLoading(false);
     try { localStorage.removeItem(POCKET_TTS_INIT_PENDING_KEY); } catch (_) {}
+    _endPocketLoad(neuralState === 'ready');
   }
 
   _pocketInitializationMs = Math.round(performance.now() - initializationStartedAt);
@@ -4394,7 +4429,7 @@ async function _createPocketPcmStream(onEnded) {
   if (!_audioCtx) _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (!_audioCtx.audioWorklet) throw new Error('AudioWorklet is unavailable.');
   if (!_pocketWorkletModulePromise) {
-    _pocketWorkletModulePromise = _audioCtx.audioWorklet.addModule('assets/js/pocket_pcm_worklet.js?v=pcm-v1');
+    _pocketWorkletModulePromise = _audioCtx.audioWorklet.addModule('assets/js/pocket_pcm_worklet.js?v=pcm-v2');
   }
   await _pocketWorkletModulePromise;
   if (_audioCtx.state === 'suspended') await _audioCtx.resume();

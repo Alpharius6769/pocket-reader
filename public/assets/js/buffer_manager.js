@@ -1,5 +1,5 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v59';
+import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v63';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
@@ -8,10 +8,10 @@ import {
   detectMobilePlatform,
   isMobileLikePlatform,
   voicesForEngine,
-} from './pocket_backend_policy.js?v=backend-v64';
+} from './pocket_backend_policy.js?v=backend-v70';
 import { prLocal, prSession } from './safe_storage.js?v=safe-storage-v1';
 import { ui } from './core_events.js?v=core-events-v11';
-import { adoptNarrationPreset } from './library_core.js?v=library-core-v4';
+import { adoptNarrationPreset } from './library_core.js?v=library-core-v8';
 
 const POCKET_VOICES = window.POCKET_VOICES || [];
 const POCKET_DEFAULT_VOICE = window.POCKET_DEFAULT_VOICE || 'paul';

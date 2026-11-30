@@ -255,3 +255,20 @@ listen. The costs found were the two above (31, 41), not a leak.
 - Kokoro's speed with four threads.
 - The narration fixes run on a local build with Pocket on WASM. Kokoro and the
   WebGPU path could not be run there (the model proxy refuses a local origin).
+
+## Sound quality and the device floor, 2026-11-30
+
+Reported: the voices sound like a low-quality microphone played on a low-quality speaker.
+
+| # | Finding | Measured | Fix |
+|---|---|---|---|
+| 47 | Desktop streams unsaved paragraphs through a worklet that resampled by linear interpolation. | 9 kHz tone: -3.2 dB, with its mirror image only 10 dB down | Windowed-sinc resampler: 0.0 dB, image 91 dB down. `pocket_pcm_worklet.js`, `tests/stream_resampler.test.mjs` |
+| 48 | The move to `english_2026-10` on 2026-11-21 re-quantised the models per-tensor, undoing the 2026-09-04 rebuild. | Decode block 11.36 dB, prefill 17.25 dB, flow 23.33 dB against full precision | Rebuilt per-channel: 22.85, 28.39, 31.28 dB, same size and speed. The app falls back to the old files until the new ones are in the bucket |
+| 49 | Phones used the INT8 vocoder (20 dB) and no decode block whenever the memory probe failed or read low. | FP16 vocoder is 60 dB | Every supported phone loads the full-quality set. If loading it loses the page twice, that device uses the lighter set |
+
+Voice-recording limits that no fix here changes: the model outputs 24 kHz, so nothing above 12 kHz; the five
+VCTK voices come from denoised recordings. In the rendered WAVs the per-channel models moved harmonic-to-noise by
+0.2 dB (Paul) and 0.7 dB (Alba), so finding 48 alone is a modest change by ear.
+
+Device floor (owner decision): iPhone 16 or newer, 2024-or-newer Android flagship with 8 GB, iPads with an M chip or
+A17 Pro. `device_catalog.js`, `DeviceGate.svelte`. Not tested on a phone.

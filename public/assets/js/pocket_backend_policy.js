@@ -1,14 +1,10 @@
 // Shared device-local policy for Pocket TTS backend selection.
 import {
   CATALOG_VERSION,
-  androidInferredCeiling,
   deviceById,
+  deviceSupport,
   geometryKey,
-  refreshRateNarrows,
-  tierCeilingForDevice,
-  tierSpanForModels,
-  tiersForGeometry,
-} from './device_catalog.js?v=catalog-v7';
+} from './device_catalog.js?v=catalog-v14';
 
 export const POCKET_ORT_VERSION = '1.27.0';
 export const POCKET_CALIBRATION_VERSION = 'cal-v12';
@@ -242,49 +238,6 @@ export function writeDeclaredDevice(storage = globalThis.localStorage, id = '', 
   }
 }
 
-// Truncate the ladder at a ceiling. The measurement then resolves inside it,
-// which is what keeps a wrong claim upward from costing a tab.
-export function tiersUpTo(ceiling, tiers = NARRATION_ENGINE_TIERS) {
-  const index = tiers.indexOf(ceiling);
-  return index < 0 ? [...tiers] : tiers.slice(0, index + 1);
-}
-
-// Shared by both mobile classifiers: resolve a declared model against whatever
-// measurement exists. With a measurement the ladder is truncated at the claim
-// and the measurement picks inside it; without one the claim stands, because
-// the reader asserted their own hardware and Settings can still override.
-function tierFromDeclaredDevice(deviceId, headroomMb) {
-  const ceiling = tierCeilingForDevice(deviceId);
-  if (!ceiling) return null;
-  const label = deviceById(deviceId)?.label || 'this device';
-  const resolved = resolveTierByHeadroom(tiersUpTo(ceiling), headroomMb);
-  const vetoed = resolved.measured && resolved.engine !== ceiling;
-  return {
-    engine: resolved.measured ? resolved.engine : ceiling,
-    confident: true,
-    reason: vetoed
-      ? `You selected ${label}, but this device measured only ${Math.round(headroomMb)} MB of working memory.`
-      : `You selected ${label}.`,
-  };
-}
-
-// Same lesson as readMeasuredHeadroomMb below, and the same fix: a signal that
-// only reaches the decision when a CALLER happens to pass it is a signal that
-// informs first-run setup and nothing afterwards.
-//
-// The ProMotion measurement is written into the device record and was read back
-// by nobody. It rarely changes the answer -- a successful headroom probe already
-// separates a 13 Pro from a 13 -- but when the probe failed it was the only
-// thing that could, and that is exactly when it went missing.
-export function readMeasuredRefreshHz(storage = globalThis.localStorage) {
-  try {
-    const refreshHz = Number(readPocketDeviceSetup(storage)?.refreshHz);
-    return Number.isFinite(refreshHz) && refreshHz > 0 ? refreshHz : 0;
-  } catch (_) {
-    return 0;
-  }
-}
-
 // The Client Hints model, from the capability record collectPocketDeviceCapability
 // persists. window._pocketDeviceCapability is published by audio_core, which is
 // lazily loaded with the narration runtime -- so at boot there is no capability
@@ -359,72 +312,23 @@ export function writePocketDeviceBackendPreference(storage = globalThis.localSto
   }
 }
 
-function androidPlatformFloor(modelText = '') {
-  const text = String(modelText).toLowerCase();
-  const pixel = text.match(/\bpixel\s*(\d+)/i);
-  if (pixel && Number(pixel[1]) >= 6) return { supported: true, family: 'Google Tensor (Pixel 6+)' };
-  if (/\b(?:sm-g99\d|sm-s901|sm-s906|sm-s908|sm-s91\d|sm-s92\d|sm-s93\d|sm-f7\d\d|sm-f9\d\d)[a-z0-9]*\b/i.test(text)) {
-    return { supported: true, family: 'Samsung flagship (Galaxy S21 / Fold3 generation+)' };
-  }
-  if (/\b(?:snapdragon\s*(?:888|8\s*gen\s*[1-9]|8\+\s*gen\s*1)|sm8350|sm8450|sm8475|sm8550|sm8635|sm8650|sm8735|sm8750)\b/i.test(text)) {
-    return { supported: true, family: 'Qualcomm Snapdragon 888 / 8-series generation+' };
-  }
-  if (/\bexynos\s*(?:2100|2200|2300|2400|2500|2[6-9]\d{2}|[3-9]\d{3})\b/i.test(text)) {
-    return { supported: true, family: 'Samsung Exynos 2100 generation+' };
-  }
-  if (/\bdimensity\s*(?:9\d{3}|[1-9]\d{4,})\b/i.test(text)) {
-    return { supported: true, family: 'MediaTek Dimensity 9000 generation+' };
-  }
-  return { supported: false, family: '' };
-}
-
-// This is a soft support floor, never a feature lock. Optional Android model
-// hints can be absent, so an unidentified 8 GB device may qualify through its
-// local benchmark while remaining labelled benchmark-qualified.
+// Whether this is a device the app supports at all. See device_catalog.js.
 export function classifyPocketDeviceSupport(options = {}) {
   const userAgent = String(options.userAgent || '');
-  const platform = options.platform || detectMobilePlatform(userAgent);
-  const model = String(options.model || options.iosModel || '');
-  const memoryGb = Number(options.deviceMemory ?? options.memoryGb ?? 0);
-  const benchmarkPassed = options.benchmarkPassed === true;
-
-  if (platform === 'desktop') {
-    return { status: 'supported', officiallySupported: true, benchmarkQualified: false, family: 'Desktop', awayModeRecommended: false, reason: '' };
-  }
-  if (platform === 'ios') {
-    const iphone = evaluateIphoneWebGpuEligibility({ userAgent, iosModel: model });
-    const supported = iphone.eligible === true && iphone.estimatedRamGb >= 6;
-    return {
-      status: supported ? 'supported' : (iphone.generation > 0 ? 'below-floor' : 'unverified'),
-      officiallySupported: supported,
-      benchmarkQualified: false,
-      family: supported ? 'iPhone 13 Pro generation or newer (6 GB+)' : '',
-      awayModeRecommended: !supported,
-      reason: supported ? '' : (iphone.reason || 'This iPhone could not be positively identified at the 6 GB support floor.'),
-    };
-  }
-
-  const android = androidPlatformFloor(`${userAgent} ${model}`);
-  if (android.supported) {
-    return { status: 'supported', officiallySupported: true, benchmarkQualified: false, family: android.family, awayModeRecommended: false, reason: '' };
-  }
-  if (memoryGb >= 8 && benchmarkPassed) {
-    return {
-      status: 'benchmark-qualified', officiallySupported: false, benchmarkQualified: true,
-      family: 'Unidentified high-memory Android', awayModeRecommended: false,
-      reason: 'The model was hidden by the browser; local diagnostics passed the performance floor.',
-    };
-  }
-  return {
-    status: memoryGb > 0 && memoryGb <= 4 ? 'below-floor' : 'unverified',
-    officiallySupported: false,
-    benchmarkQualified: false,
-    family: '',
-    awayModeRecommended: true,
-    reason: memoryGb > 0 && memoryGb <= 4
-      ? 'This Android device reports 4 GB of memory or less.'
-      : 'The browser did not expose a supported flagship model or enough benchmark evidence.',
+  const signals = {
+    platform: options.platform || detectMobilePlatform(userAgent, options),
+    screenWidth: Number(options.screenWidth ?? globalThis.screen?.width ?? 0),
+    screenHeight: Number(options.screenHeight ?? globalThis.screen?.height ?? 0),
+    devicePixelRatio: Number(options.devicePixelRatio ?? globalThis.devicePixelRatio ?? 0),
+    hardwareConcurrency: Number(options.hardwareConcurrency ?? globalThis.navigator?.hardwareConcurrency ?? 0),
   };
+  return deviceSupport({
+    ...signals,
+    isIpad: signals.platform === 'ios' && !/iPhone|iPod/.test(userAgent),
+    model: String(options.model || ''),
+    deviceMemory: Number(options.deviceMemory ?? options.memoryGb ?? 0),
+    declaredId: options.declaredId ?? readDeclaredDevice(options.storage, deviceFingerprint(signals))?.id ?? '',
+  });
 }
 
 export function selectPocketDeviceSetup(options = {}) {
@@ -747,7 +651,7 @@ function _recommendedPocketCacheWorkerCount(options = {}) {
 
 function isBudgetAndroidUA(userAgent = '') {
   const ua = String(userAgent).toLowerCase();
-  return /moto\s*g|galaxy\s*a\d|galaxy\s*m\d|galaxy\s*f\d|galaxy\s*xcover|sm-a\d|sm-m\d|sm-f\d|pixel\s*\d+a\b|redmi|xiaomi\s*1[0-3]|poco\s*[a-z]?\d|nokia|tracfone|blu\s|umidigi|tcl\s|cricket|spark\s|cph2\d{3}|oneplus\s*nord|realme\s*[cn]|oppo\s*a\d|vivo\s*y\d|infinix|tecno|itel\s|mediatek|dimensity\s*[67]|helio/i.test(ua);
+  return /moto\s*g|galaxy\s*a\d|galaxy\s*m\d|galaxy\s*xcover|sm-a\d|sm-m\d|sm-f[0-68]|redmi|xiaomi\s*1[0-3]|poco\s*[a-z]?\d|nokia|tracfone|blu\s|umidigi|tcl\s|cricket|spark\s|cph2\d{3}|oneplus\s*nord|realme\s*[cn]|oppo\s*a\d|vivo\s*y\d|infinix|tecno|itel\s|mediatek|dimensity\s*[67]|helio/i.test(ua);
 }
 
 function demotionStorageKey(context = {}) {
@@ -1459,36 +1363,6 @@ export const ENGINE_HEADROOM_MB = Object.freeze({
   [POCKET_ENGINE]: 704,
 });
 
-// The bar for loading the heaviest thing Pocket has: the fused decode block,
-// which costs ~86 MB resident on top of the prefill core and roughly double
-// that at the moment ORT builds the session.
-//
-// It asks for the MEASURED number rather than trusting that a Pocket device
-// must have had it. Being on Pocket does not prove the measurement cleared:
-// resolveTierByHeadroom falls back to candidates[0] when nothing clears, and a
-// declared device sets a ceiling rather than an answer. So a phone can arrive
-// here on a claim. The fused block is the one place where being wrong costs a
-// jetsam kill instead of a slow paragraph, so it wants the probe's own figure.
-//
-// Same bar as Pocket itself: a device that genuinely measured 704 MB has ~2.4x
-// the peak this path needs.
-export const FUSED_BLOCK_MIN_HEADROOM_MB = ENGINE_HEADROOM_MB[POCKET_ENGINE];
-
-// The iOS ladder lives in device_catalog.js now.
-//
-// It used to be a geometry table here: each logical screen size mapped to a
-// hand-written candidate list, with the model names kept in comments beside it.
-// That is a device catalogue with the useful part -- the RAM -- left in prose,
-// so the candidate lists had to be maintained by hand and could drift from the
-// models they claimed to describe.
-//
-// The catalogue keys on RAM and derives the same lists, which is why the 13 and
-// 13 mini sit on the device-voice rung by writing down that they have 4 GB
-// rather than by editing a candidate array (a measurement can still lift them
-// one rung, to Kokoro). Sizes are still matched EXACTLY, not as ranges: a
-// ">= 402 wide and >= 874 tall" rule reads naturally and is wrong, because it
-// also swallows the iPhone 15 Plus at 430x932.
-
 // Picks the best candidate the measured headroom actually supports. Absent a
 // measurement this returns the lowest candidate rather than the likeliest one:
 // being wrong downward costs voice quality, being wrong upward costs the tab.
@@ -1505,150 +1379,25 @@ export function resolveTierByHeadroom(candidates, headroomMb) {
   return { engine: candidates[0], measured: true };
 }
 
-export function classifyIosNarrationTier(signals = {}) {
-  const w = Number(signals.screenWidth || 0);
-  const h = Number(signals.screenHeight || 0);
-  const headroomMb = Number(signals.memoryHeadroomMb || 0);
-
-  // A declared model outranks geometry, because it separates what geometry
-  // cannot: a 14 Pro and a 15 Pro are both 393x852 and byte-identical to a
-  // browser, yet 6 GB and 8 GB respectively.
-  const declared = signals.declaredDeviceId
-    ? tierFromDeclaredDevice(signals.declaredDeviceId, headroomMb)
-    : null;
-  if (declared) return declared;
-
-  if (!w || !h) {
-    const open = resolveTierByHeadroom([...NARRATION_ENGINE_TIERS], headroomMb);
-    return { engine: open.engine, confident: false,
-      reason: open.measured
-        ? `This browser did not report a screen size, but it measured ${Math.round(headroomMb)} MB of working memory.`
-        : 'This browser did not report a screen size, so the device voice is used until the device test runs.' };
-  }
-  const key = geometryKey(w, h);
-  // Candidates come from the catalogue now: every iPhone shipping this exact
-  // size, reduced to the span of tiers their RAM allows. Derived rather than
-  // hand-written, so adding a model cannot leave a stale candidate list behind.
-  //
-  // ProMotion then narrows that set where it can. It is the one hardware
-  // difference still measurable between two iPhones of the same size, and at
-  // 390x844 it identifies the 13 Pro outright -- the 6 GB device among five
-  // 4 GB ones. It buys nothing at 393x852, where both the 120 Hz and the 60 Hz
-  // sets straddle the Pocket boundary.
-  const catalogHit = tiersForGeometry(key, [...NARRATION_ENGINE_TIERS]);
-  const models = refreshRateNarrows(catalogHit.models, signals.refreshHz);
-  const hit = catalogHit.models.length
-    ? { candidates: tierSpanForModels(models, [...NARRATION_ENGINE_TIERS]), note: catalogHit.note }
-    : null;
-  // An unrecognised size is a device this table has never seen -- a new model,
-  // an iPad, or a browser reporting something unexpected. Measurement is the
-  // only thing that can speak for it, so let it, and floor at the device voice
-  // otherwise.
-  if (!hit) {
-    const open = resolveTierByHeadroom([...NARRATION_ENGINE_TIERS], headroomMb);
-    return {
-      engine: open.engine,
-      confident: open.measured,
-      reason: open.measured
-        ? `This device is not a known iPhone model, but it measured ${Math.round(headroomMb)} MB of working memory.`
-        : 'This screen size does not match a known iPhone, so the device voice is used until the device test runs.',
-    };
-  }
-  if (hit.candidates.length === 1) {
-    return { engine: hit.candidates[0], confident: true,
-      reason: `This screen size belongs to the ${hit.note} family.` };
-  }
-  // One tier above the floor is as far as a measurement may carry an UNDECLARED
-  // device, and the reason is what the probe actually measures. It allocates
-  // plain arrays and touches a page each; ORT dies on a transient spike while
-  // building its session, a different allocation pattern -- and the probe stops
-  // at its own 1024 MB ceiling, so a roomy iOS heap reports "at least 1 GB" for
-  // a phone that will still fail on an 86 MB model. Good veto, bad promoter.
-  //
-  // Every size that existed before the catalogue spanned exactly two tiers, so
-  // this changes none of them. It matters at 390x844, which grew to three when
-  // the 16e and 17e were recorded as sharing the iPhone 14 chassis at 8 GB:
-  // without it, a measurement could carry a 4 GB iPhone 13 two tiers up to
-  // Pocket. Reaching the top of a three-way bucket now needs the reader to say
-  // which phone it is, which is the only thing that settles it.
-  const promotable = hit.candidates.slice(0, 2);
-  const resolved = resolveTierByHeadroom(promotable, headroomMb);
-  return {
-    engine: resolved.engine,
-    confident: resolved.measured,
-    reason: resolved.measured
-      ? `This device measured ${Math.round(headroomMb)} MB of working memory, which is what tells its family (${hit.note}) apart.`
-      : `These models (${hit.note}) are identical to a browser, so the lighter engine is used until the device test runs. You can change this below.`,
-  };
+// Loads of the Pocket engine that ended with the page gone, as audio_core counts
+// them (_beginPocketLoad). WebKit reaps a page that asks for too much without
+// raising anything, so this count is the only trace.
+export const POCKET_LOAD_MARK_KEY = 'pr_pocket_load_mark_v1';
+export const POCKET_LIGHT_AFTER_LOST_LOADS = 2;
+export const POCKET_GIVE_UP_AFTER_LOST_LOADS = 4;
+export function readLostPocketLoads(storage = globalThis.localStorage) {
+  try { return Number(JSON.parse(storage?.getItem(POCKET_LOAD_MARK_KEY) || 'null')?.lost) || 0; } catch (_) { return 0; }
 }
 
-// Android ladder. Chrome DOES report deviceMemory here, so this can be direct
-// -- with one trap worth naming: navigator.deviceMemory is quantised to a power
-// of two AND capped at 8. A Pixel 6 Pro holding 12 GB reports 8, and no device
-// ever reports 6. A `>= 6` threshold therefore reads as a middle setting and
-// behaves as `>= 8`, so the buckets below are written as the values that can
-// actually arrive.
-//
-// Android runs the higher tiers more comfortably than iOS at equivalent RAM:
-// there is no per-tab jetsam budget as tight as Safari's, and Chrome reports
-// enough to decide honestly. So the floor is Kokoro, never the device voice, and the top
-// bucket goes to Pocket on memory alone rather than requiring a core count too
-// -- a Pixel 6 Pro (8 as reported, 8 cores) and an 8 GB device with 6 big cores
-// both hold a Pocket session fine, and the old `cores >= 8` rule sent the
-// second one down a tier for no measured reason.
-export function classifyAndroidNarrationTier(signals = {}) {
-  const memoryGb = Number(signals.deviceMemory || 0);
-  const cores = Number(signals.hardwareConcurrency || 0);
-  const headroomMb = Number(signals.memoryHeadroomMb || 0);
-
-  const declared = signals.declaredDeviceId
-    ? tierFromDeclaredDevice(signals.declaredDeviceId, headroomMb)
-    : null;
-  if (declared) return declared;
-
-  // An INFERRED Android class may only demote -- see androidInferredCeiling.
-  // Applied after the normal decision below rather than instead of it, so a
-  // device that measures well is never capped by a catalogue guess.
-  // Floored at Kokoro: the catalogue's RAM table puts a 4 GB class on the
-  // device-voice rung, which is right for Safari's tight per-tab budget and
-  // wrong here -- Android floors at Kokoro by product rule, and an inferred
-  // class is a guess that may only ever demote to the floor, not through it.
-  const rawCeiling = androidInferredCeiling(signals.model || '');
-  const inferredCeiling = rawCeiling
-    && NARRATION_ENGINE_TIERS.indexOf(rawCeiling) < NARRATION_ENGINE_TIERS.indexOf(KOKORO_ENGINE)
-    ? KOKORO_ENGINE
-    : rawCeiling;
-  const demote = (picked) => {
-    if (!inferredCeiling) return picked;
-    const rank = (engine) => NARRATION_ENGINE_TIERS.indexOf(engine);
-    if (rank(picked.engine) <= rank(inferredCeiling)) return picked;
-    return {
-      engine: inferredCeiling,
-      confident: picked.confident,
-      reason: `This model is a known memory-constrained device, so the lighter engine is used.`,
-    };
-  };
-
-  // A real measurement outranks the reported bucket in both directions: it is
-  // the quantity that decides whether the session build survives.
-  if (Number.isFinite(headroomMb) && headroomMb > 0) {
-    const resolved = resolveTierByHeadroom([KOKORO_ENGINE, POCKET_ENGINE], headroomMb);
-    return demote({ engine: resolved.engine, confident: true,
-      reason: `This device measured ${Math.round(headroomMb)} MB of working memory.` });
+// Every supported phone holds Pocket, so a phone is given Pocket: there is no
+// longer a ladder to guess a place on. It steps down only on evidence from this
+// device, a page that has been lost over and over while loading it.
+export function classifyPhoneNarrationTier(signals = {}) {
+  if (Number(signals.lostPocketLoads) >= POCKET_GIVE_UP_AFTER_LOST_LOADS) {
+    return { engine: KOKORO_ENGINE, confident: true,
+      reason: 'Loading the larger voice engine closed the app several times on this device.' };
   }
-  // 6 rather than the old 8. Every current Android flagship and most
-  // mid-rangers report 8 big.LITTLE cores, so requiring 8 only ever demoted
-  // the handful of 6-core devices that hold a Pocket session perfectly well.
-  // A report of 4 in 2026 is a genuinely weak CPU, and Pocket's three sessions
-  // would synthesise too slowly to be worth the memory, so that keeps Kokoro.
-  if (memoryGb >= 8 && cores >= 6) {
-    return demote({ engine: POCKET_ENGINE, confident: true,
-      reason: `This device reports ${memoryGb} GB of RAM and ${cores} CPU cores.` });
-  }
-  return demote({ engine: KOKORO_ENGINE, confident: memoryGb > 0,
-    reason: memoryGb > 0
-      ? `This device reports ${memoryGb} GB of RAM.`
-      : 'This device did not report its memory, so the middle engine is used.' });
+  return { engine: POCKET_ENGINE, confident: true, reason: '' };
 }
 
 export function selectNarrationEngine(options = {}) {
@@ -1694,30 +1443,12 @@ export function selectNarrationEngine(options = {}) {
       ?? globalThis.navigator?.hardwareConcurrency ?? 0,
     devicePixelRatio: options.devicePixelRatio ?? globalThis.devicePixelRatio ?? 0,
     platform,
-    // The UA-CH model string. Chrome's UA Reduction froze the User-Agent to
-    // "Android 10; K" with no model token, so this is the only place the real
-    // hardware name still appears -- and collectPocketDeviceCapability has been
-    // asking for it and storing it all along without anything reading it.
-    // `||`, not `??`: an empty string is not an answer, it is the absence of
-    // one, and every layer here can legitimately produce it.
-    model: String(options.model || capability.model || readStoredDeviceModel(options.storage) || ''),
-    // Measured ProMotion. Positive evidence only: every way this can be wrong
-    // reports 60 Hz (Low Power Mode, a hidden tab, a busy benchmark), so a 120
-    // narrows the candidate set and a 60 says nothing.
-    refreshHz: Number(options.refreshHz || capability.refreshHz || readMeasuredRefreshHz(options.storage)) || 0,
+    lostPocketLoads: readLostPocketLoads(options.storage),
   };
-  // A declared model is device-local and is discarded when the hardware
-  // signals under it change, so a restored backup cannot carry a claim about a
-  // phone that is no longer there.
-  signals.declaredDeviceId = options.declaredDeviceId
-    ?? readDeclaredDevice(options.storage, deviceFingerprint(signals))?.id
-    ?? '';
 
   let picked;
-  if (platform === 'ios') {
-    picked = classifyIosNarrationTier(signals);
-  } else if (platform === 'android') {
-    picked = classifyAndroidNarrationTier(signals);
+  if (platform !== 'desktop') {
+    picked = classifyPhoneNarrationTier(signals);
   } else {
     // Desktop. Plenty of headroom, and deviceMemory is frequently absent there,
     // so absence must not be read as a constrained device.

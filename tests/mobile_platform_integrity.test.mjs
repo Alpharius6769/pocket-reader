@@ -98,7 +98,6 @@ test('the inference worker never self-sniffs its platform', async () => {
   assert.match(worker, /data\.clientPlatform/);
   assert.match(audio, /clientPlatform: detectMobilePlatform\(/);
   // The memory-critical gates must read the delivered platform, not a regex.
-  assert.match(worker, /const iosWebKit = isIosClient\(\)/);
   assert.match(worker, /constrainedMemoryMode = data\.constrainedMemoryMode === true \|\| isIosClient\(\)/);
 });
 

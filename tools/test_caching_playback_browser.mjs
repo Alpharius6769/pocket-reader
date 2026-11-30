@@ -114,8 +114,8 @@ try {
       return new Blob([new Uint8Array(256)], { type: 'audio/wav' });
     };
 
-    const storageModule = await import('/assets/js/storage_core.js?v=storage-v59');
-    await import('/assets/js/buffer_manager.js?v=buffer-v150');
+    const storageModule = await import('/assets/js/storage_core.js?v=storage-v63');
+    await import('/assets/js/buffer_manager.js?v=buffer-v154');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{

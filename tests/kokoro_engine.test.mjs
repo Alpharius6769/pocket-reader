@@ -19,31 +19,17 @@ const policy = await import(
 // Superseded by the three-tier ladder in kitten_engine.test.mjs, which owns the
 // per-generation cases. What stays here are the invariants that are still true
 // regardless of tier count.
-test('constrained devices never get Pocket, and iOS never depends on RAM', () => {
+test('supported phones get Pocket, and low-memory mode steps down everywhere', () => {
   const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.6 Mobile Safari/604.1';
   const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) Chrome/126 Mobile Safari/537.36';
   const DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126 Safari/537.36';
 
-  // Safari reports neither RAM nor model, so iOS must not depend on either.
-  const ios = policy.selectNarrationEngine({ userAgent: IPHONE, storage: null,
-    screenWidth: 0, screenHeight: 0 });
-  assert.notEqual(ios.engine, policy.POCKET_ENGINE,
-    'an unidentifiable iPhone must never be handed the heaviest engine');
-  assert.equal(ios.automatic, true);
-
-  assert.equal(
-    policy.selectNarrationEngine({ userAgent: ANDROID, deviceMemory: 4, storage: null }).engine,
-    policy.KOKORO_ENGINE, 'a 4 GB Android must fall back');
-  // Cores are stated explicitly. Leaving them out let the selector fall back to
-  // globalThis.navigator.hardwareConcurrency, so this passed on a dev machine
-  // with 8+ cores and failed on CI's smaller runner -- the assertion was reading
-  // the host rather than the rule. Android needs 6 GB AND a good CPU for Pocket.
-  assert.equal(
-    policy.selectNarrationEngine({ userAgent: ANDROID, deviceMemory: 8, hardwareConcurrency: 8, storage: null }).engine,
-    policy.POCKET_ENGINE, 'a roomy Android with a real CPU keeps Pocket');
-  assert.equal(
-    policy.selectNarrationEngine({ userAgent: ANDROID, deviceMemory: 8, hardwareConcurrency: 4, storage: null }).engine,
-    policy.KOKORO_ENGINE, 'RAM alone is not enough -- a weak CPU still drops a tier');
+  // Phones below the floor never get this far (device_catalog.js), so a phone is
+  // given Pocket whatever it does or does not report.
+  for (const userAgent of [IPHONE, ANDROID]) {
+    assert.equal(policy.selectNarrationEngine({ userAgent, storage: null, screenWidth: 0, screenHeight: 0 }).engine, policy.POCKET_ENGINE);
+    assert.equal(policy.selectNarrationEngine({ userAgent, lowMemoryMode: true, storage: null }).engine, policy.KOKORO_ENGINE);
+  }
   assert.equal(
     policy.selectNarrationEngine({ userAgent: DESKTOP, deviceMemory: 16, storage: null }).engine,
     policy.POCKET_ENGINE, 'desktop keeps Pocket');

@@ -26,6 +26,7 @@ import {
   type CoreBridge,
   type Diagnostics,
   type EngineId,
+  type DeviceSupport,
   type EngineState,
   type LibraryApi,
   type LibraryEntry,
@@ -1423,6 +1424,15 @@ export class RealBridge implements CoreBridge {
   }
 
   /* -------------------------------------------------------------- data */
+
+  async deviceSupport(): Promise<DeviceSupport> {
+    const result = await w.checkPocketDeviceSupport?.();
+    return result ?? { status: 'supported', label: '', options: [] };
+  }
+
+  async declareDevice(id: string): Promise<void> {
+    w.declarePocketDevice?.(id);
+  }
 
   async exportBackup(): Promise<BackupResult> {
     const transfer = await importCore<{ exportPocketReaderData: AnyFn }>('data_transfer.js');

@@ -1,4 +1,4 @@
-import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v64';
+import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v70';
 import { ui } from './core_events.js?v=core-events-v11';
 
 const DB_NAME = 'PocketReaderDB';

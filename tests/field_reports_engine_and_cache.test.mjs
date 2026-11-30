@@ -22,8 +22,8 @@ test('ignoreOverride suppresses the manual choice without blinding the measureme
   // `storage: null`, which also hid the measured headroom the ladder turns on.
   const storage = { getItem: (key) => (String(key).includes('override') ? 'kokoro' : null) };
   const pixel = {
-    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Mobile Safari/537.36',
-    deviceMemory: 8,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36',
+    deviceMemory: 4,
     hardwareConcurrency: 8,
     memoryHeadroomMb: 1024,
   };
@@ -40,7 +40,7 @@ test('ignoreOverride suppresses the manual choice without blinding the measureme
   // The old shape, reproduced: suppressing the override by removing storage
   // takes the headroom with it and lands on the wrong tier.
   const blinded = policy.selectNarrationEngine({
-    userAgent: pixel.userAgent, override: null, storage: null,
+    userAgent: pixel.userAgent, deviceMemory: 4, override: null, storage: null,
   });
   assert.equal(blinded.engine, 'kokoro', 'this is the answer the label used to show');
 });
