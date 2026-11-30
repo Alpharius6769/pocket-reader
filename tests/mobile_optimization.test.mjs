@@ -87,7 +87,7 @@ test('the phonemizer gets a stream async-iterator where the engine lacks one', a
   // would be too late to matter.
   const load = w.slice(w.indexOf('async function loadPhonemizer'), w.indexOf('async function loadVocab'));
   const installAt = load.indexOf('_installStreamAsyncIteratorPolyfill();');
-  const importAt = load.indexOf('import(PHONEMIZER_URL)');
+  const importAt = load.indexOf('importPinned(PHONEMIZER_URL');
   assert.ok(installAt !== -1 && importAt !== -1 && installAt < importAt,
     'the polyfill must be installed before the phonemizer import');
 });

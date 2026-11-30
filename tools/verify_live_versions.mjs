@@ -133,6 +133,13 @@ else {
   } catch { problems.push('backend health did not return JSON'); }
 }
 
+// ── 6. Server data stays private ────────────────────────────────────────────
+// The bucket behind the Space's /data is a separate thing from the Space, with
+// its own visibility: a private Space does not make it private.
+const bucket = await get('https://huggingface.co/api/buckets/alpharius6769/Pocket_Reader-storage');
+if (bucket.status === 200) problems.push('the storage bucket answers without a login');
+else notes.push(`storage bucket: private (${bucket.status})`);
+
 // ── report ──────────────────────────────────────────────────────────────────
 for (const note of notes) console.log(`  ok   ${note}`);
 if (problems.length) {

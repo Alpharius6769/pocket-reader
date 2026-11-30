@@ -34,6 +34,29 @@ const KOKORO_BASE = `${PROXY_BASE_URL}/models/kokoro/v1.0`;
 const PHONEMIZER_URL = `${PROXY_BASE_URL}/models/kokoro/phonemizer/1.2.1/phonemizer.js`;
 const ORT_BASE = `${PROXY_BASE_URL}/models/onnxruntime/1.27.0/`;
 
+// What the two scripts above must hash to. They run with this origin's authority,
+// so a file swapped in the bucket must not run at all (pocket_worker.js does the
+// same for its own).
+const PINNED_SHA256 = Object.freeze({
+  ort: 'a4c72a154c44d09c71996c7c5a3c4bd6fe3dfe27095dc766cdb6726775161931',
+  phonemizer: '193481f474f7c1ea81df3195d18b45df8ef7254dbdccb3f193d60215c4897bec',
+});
+
+async function importPinned(url, expected, label) {
+  const response = await fetch(url, { cache: 'force-cache' });
+  if (!response.ok) throw new Error(`${label} returned HTTP ${response.status}`);
+  const source = await response.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', source));
+  const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (actual !== expected) throw new Error(`${label} failed its pinned SHA-256 integrity check`);
+  const objectUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  try {
+    return await import(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 const SAMPLE_RATE = 24000;
 // Longer phoneme runs are split rather than truncated, so no audio is ever
 // silently dropped.
@@ -268,7 +291,7 @@ async function fetchBuffer(url, label) {
 
 async function loadOrtRuntime() {
   status('Loading ONNX Runtime...');
-  const module = await withTimeout(import(`${ORT_BASE}ort.min.mjs`), MODEL_TIMEOUT_MS, 'ORT import');
+  const module = await withTimeout(importPinned(`${ORT_BASE}ort.min.mjs`, PINNED_SHA256.ort, 'ONNX Runtime'), MODEL_TIMEOUT_MS, 'ORT import');
   ort = module.default || module;
 
   // Pin the exact binaries rather than handing ORT a base directory.
@@ -353,7 +376,7 @@ async function loadPhonemizer() {
   // Must run BEFORE the import: the data package unpacks during module
   // evaluation, so patching afterwards would be too late.
   _installStreamAsyncIteratorPolyfill();
-  const module = await withTimeout(import(PHONEMIZER_URL), MODEL_TIMEOUT_MS, 'phonemizer import');
+  const module = await withTimeout(importPinned(PHONEMIZER_URL, PINNED_SHA256.phonemizer, 'phonemizer'), MODEL_TIMEOUT_MS, 'phonemizer import');
   phonemize = module.phonemize || module.default?.phonemize;
   if (typeof phonemize !== 'function') throw new Error('phonemizer module exposed no phonemize()');
 }

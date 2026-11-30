@@ -128,11 +128,38 @@ def _assert_public_connected_peer(response: httpx.Response) -> None:
         raise RuntimeError("Blocked connection to a private/internal address")
 
 
+# Zyte is paid per request and the app has no accounts, so a script that imitates
+# the site could spend without end. A ceiling for the whole service per UTC day;
+# past it every caller takes the path used when no key is set. In memory, so a
+# restart starts a new day early. 0 turns Zyte off.
+ZYTE_DAILY_LIMIT = max(0, int(os.environ.get("ZYTE_DAILY_LIMIT", 1500)))
+_zyte_day = ""
+_zyte_used = 0
+
+
+class ZyteBudgetSpent(RuntimeError):
+    pass
+
+
+def spend_zyte_request() -> None:
+    """Count one Zyte request, or raise when today's are used up."""
+    global _zyte_day, _zyte_used
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if today != _zyte_day:
+        _zyte_day, _zyte_used = today, 0
+    if _zyte_used >= ZYTE_DAILY_LIMIT:
+        raise ZyteBudgetSpent("Zyte daily limit reached")
+    _zyte_used += 1
+    if _zyte_used == ZYTE_DAILY_LIMIT:
+        log.error("zyte: the daily limit of %d requests is used up", ZYTE_DAILY_LIMIT)
+
+
 async def _zyte_request(
         client: httpx.AsyncClient,
         key: str,
         payload: dict,
         timeout: int) -> httpx.Response:
+    spend_zyte_request()
     async with client.stream(
         "POST",
         "https://api.zyte.com/v1/extract",
@@ -480,9 +507,7 @@ async def fetch(url: str,
     # Always manage redirects here, even when a caller passes a shared client,
     # so every redirect hop is validated against the SSRF guard before fetching.
     manage_redirects = True
-    lower_url = url.lower()
-
-    if "archiveofourown.org" in lower_url or "ao3.org" in lower_url:
+    if is_ao3_url(url):
         try:
             c.cookies.set("accepted_tos", "true", domain="archiveofourown.org")
             c.cookies.set("view_adult", "true", domain="archiveofourown.org")
@@ -490,10 +515,13 @@ async def fetch(url: str,
             pass
 
     if extra_cookies:
+        cookie_host = (urlparse(url).hostname or "").lower()
         for k, v in extra_cookies.items():
             if v:
                 try:
-                    c.cookies.set(str(k), str(v))
+                    # Tied to the site they belong to. httpx sends a cookie with
+                    # no domain to every host, a redirect's included.
+                    c.cookies.set(str(k), str(v), domain=cookie_host)
                 except Exception:
                     pass
 

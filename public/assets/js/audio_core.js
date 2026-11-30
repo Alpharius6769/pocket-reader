@@ -1671,7 +1671,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // timestamp cache-buster misses the app-shell cache and a relative URL
         // resolves consistently from every static-app route.
         const WORKER_SCRIPTS = {
-          kokoro: 'assets/js/kokoro_worker.js?v=kokoro-v59',
+          kokoro: 'assets/js/kokoro_worker.js?v=kokoro-v62',
           pocket: 'assets/js/pocket_worker.js?v=pocket-worker-v149',
         };
         const workerScript = new URL(

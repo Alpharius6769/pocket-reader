@@ -52,7 +52,7 @@ In `android/app/src/main/AndroidManifest.xml`, inside `<application>`:
 ```xml
 <application
     android:hardwareAccelerated="true"
-    android:usesCleartextTraffic="true"
+    android:usesCleartextTraffic="false"
     android:name=".MainActivity" ... >
 ```
 

@@ -9,6 +9,9 @@ on:
       - '.github/workflows/deploy-backend.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-hf-space
   cancel-in-progress: false
@@ -20,7 +23,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # curated_library PDFs are Git LFS objects. Pull them so the Space
           # shelf is not 404 after a backend deploy.

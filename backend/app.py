@@ -42,7 +42,7 @@ from scrapers_dispatcher import scrape_url
 from scrapers_cloudflare import CloudflareBlocked, detect_cloudflare
 from scrapers_core import (
     make_client, assert_public_url, proxy_fetch, proxy_fetch_binary,
-    _assert_public_connected_peer, _worker_proxy_headers,
+    _assert_public_connected_peer, _worker_proxy_headers, spend_zyte_request,
 )
 from scrapers_ao3 import ao3_published_chapter_count, parse_ao3_chapter_info, parse_published_chapter_count
 from parsers_core import ScrapeResult, sanitize_narration_chapters, html_paragraphs
@@ -690,6 +690,7 @@ async def _fichub_get(client, url, *, timeout=30, max_retries=2):
         }
         log.info("fichub/zyte: tier-1 httpResponseBody for %s", url[:80])
         try:
+            spend_zyte_request()
             zr = await _bounded_httpx_request(
                 client, "POST",
                 "https://api.zyte.com/v1/extract",
@@ -724,6 +725,7 @@ async def _fichub_get(client, url, *, timeout=30, max_retries=2):
         }
         log.info("fichub/zyte: tier-2 browserHtml for %s", url[:80])
         try:
+            spend_zyte_request()
             zr = await _bounded_httpx_request(
                 client, "POST",
                 "https://api.zyte.com/v1/extract",
@@ -1816,21 +1818,14 @@ async def fetch_ao3_story(url: str, request: Request):
     from bs4 import BeautifulSoup
 
     # ── Normalise URL ──────────────────────────────────────────────────────────
-    # Strip /chapters/NNN, query strings (?view_full_work=true etc.), fragments
-    url = url.strip()
-    url = _re.sub(r'/chapters/\d+.*$', '', url)
-    url = url.split('?')[0].split('#')[0]
-
-    if not url or "archiveofourown.org/works/" not in url:
+    # Chapter paths, query strings and fragments all come down to the work.
+    canonical_url = _canonical_ao3_work_url((url or "").strip()[:2000])
+    if not canonical_url:
         raise HTTPException(
             status_code=400,
             detail="Invalid AO3 URL — must contain archiveofourown.org/works/")
-
-    work_id_match = _re.search(r'/works/(\d+)', url)
-    if not work_id_match:
-        raise HTTPException(status_code=400, detail="Could not extract work ID from URL")
-    work_id = work_id_match.group(1)
-    canonical_url = f"https://archiveofourown.org/works/{work_id}"
+    work_id = canonical_url.rsplit("/", 1)[-1]
+    url = canonical_url
 
     cached = await SCRAPE_CACHE.get(canonical_url)
     if cached is not None:

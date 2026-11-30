@@ -1,0 +1,7 @@
+# Keeps the pinned Actions current, and the packages patched.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ['*'] } }
