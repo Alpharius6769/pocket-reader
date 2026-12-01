@@ -3,12 +3,7 @@
 // POCKET READER SERVICE WORKER (ES5 COMPATIBLE)
 // ==========================================
 
-var CACHE_NAME = 'pocket-reader-core-v404';
-
-// The Anthronomicon catalog is cached by hmofa_masterlist.js under its own
-// name so a schema bump of PocketReaderDB is not needed for a disposable,
-// re-downloadable blob. activate() must preserve it like the other data caches.
-var HMOFA_CATALOG_CACHE = 'hmofa-catalog-v1';
+var CACHE_NAME = 'pocket-reader-core-v405';
 
 // Production is served from a SUBPATH (alpharius6769.github.io/pocket-reader/),
 // so a root-absolute '/' is a different URL from the shell this worker actually
@@ -32,7 +27,7 @@ function fetchWithTimeout(request, timeoutMs) {
     // the timeout guard for that one request).
     var fetchPromise;
     try {
-        fetchPromise = fetch(request, { signal: controller.signal });
+        fetchPromise = fetch(request, { signal: controller.signal, cache: 'no-cache' });
     } catch (constructError) {
         clearTimeout(timer);
         return fetch(request);
@@ -223,8 +218,7 @@ self.addEventListener('activate', function (event) {
             .then(function (cacheNames) {
                 return Promise.all(
                     cacheNames.map(function (cacheName) {
-                        var keepModelCache = cacheName.indexOf('pocket-voices') !== -1 || cacheName.indexOf('onnx') !== -1 || cacheName.indexOf('pr-push-meta') !== -1 || cacheName === HMOFA_CATALOG_CACHE;
-                        if (cacheName !== CACHE_NAME && !keepModelCache) {
+                        if (cacheName !== CACHE_NAME && cacheName.indexOf('pocket-reader-core-v') === 0) {
                             console.log('[Service Worker] Clearing old cache:', cacheName);
                             return caches.delete(cacheName);
                         }

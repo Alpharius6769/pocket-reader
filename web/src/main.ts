@@ -1,7 +1,7 @@
 import './app.css';
 import './desktop.css';
 import { mount, unmount } from 'svelte';
-import { derived } from 'svelte/store';
+import { derived, get } from 'svelte/store';
 import { initLayout, type Layout } from './lib/layout';
 import { settings } from './lib/stores/settings';
 import App from './App.svelte';
@@ -12,11 +12,17 @@ import { connectStores } from './lib/stores/wire';
 import { applyDeepLink } from './lib/devlinks';
 import DeviceGate from './lib/components/DeviceGate.svelte';
 import { keepStorage, watchInstall } from './lib/install';
+import { takeReopenRequest, watchForAppUpdate } from './lib/appUpdate';
+import { isActive, player } from './lib/stores/player';
+import { attempt } from './lib/actions';
 
 declare global {
   interface Window {
     /** The real-core bridge registers itself here before this module runs. */
     __pocketCoreBridge?: CoreBridge;
+    isPlaying?: boolean;
+    _pocketActiveSynthesis?: number;
+    BufferManager?: { isActive: boolean; paused: boolean };
   }
 }
 
@@ -75,6 +81,15 @@ initLayout({
 
 await applyDeepLink(location.hash, params);
 
+if (import.meta.env.PROD && !useMock) {
+  const reopen = takeReopenRequest();
+  if (reopen && !bridge.getPendingStory()) {
+    await attempt(() => bridge.loadStory({ kind: 'key', key: reopen.key }, {
+      title: reopen.title, position: reopen.position, autoplay: false,
+    }));
+  }
+}
+
 // The downloaded voices are hundreds of megabytes. Ask the browser not to
 // clear them when the device runs short of space (granted without a prompt to
 // installed apps and sites that are used; a no-op elsewhere).
@@ -92,3 +107,22 @@ if (support && support.status !== 'supported') {
 }
 target.replaceChildren();
 mount(App, { target, props: { sim } });
+
+if (import.meta.env.PROD && !useMock) {
+  watchForAppUpdate({
+    busy() {
+      const state = get(player);
+      const cache = window.BufferManager;
+      return !!(window.isPlaying || get(isActive) || state.pending || state.runway.preparing ||
+        state.engineState.status === 'loading' || window._pocketActiveSynthesis ||
+        (cache?.isActive && !cache.paused));
+    },
+    resumable() {
+      return !!get(player).story && (get(player).state === 'paused' || navigator.mediaSession?.playbackState === 'paused');
+    },
+    openStory() {
+      const { story } = get(player);
+      return story ? { key: story.key, title: story.title, position: bridge.getPlayback().position } : null;
+    },
+  });
+}

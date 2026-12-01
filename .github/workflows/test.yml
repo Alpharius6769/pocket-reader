@@ -88,6 +88,11 @@ jobs:
           DECK_BROWSER: webkit
         run: node tests/webkit-smoke/deck.mjs
 
+      - name: Verify automatic updates in Chromium and WebKit
+        run: |
+          node tests/webkit-smoke/update.mjs
+          DECK_BROWSER=webkit node tests/webkit-smoke/update.mjs
+
   publish-pages:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: test
