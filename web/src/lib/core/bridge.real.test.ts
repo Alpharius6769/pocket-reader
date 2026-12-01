@@ -679,6 +679,23 @@ describe('RealBridge', () => {
       expect(d.recentLog.map((l) => l.level)).toEqual(['info', 'warn', 'error']);
       expect(d.recentLog[1].message).toMatch(/stalled/);
       expect(d.recentLog[0].at).toBe(Date.parse('2026-11-27T10:00:00.000Z'));
+      expect(d.problems?.map((p) => p.level)).toEqual(['warn', 'error']);
+    } finally {
+      delete w.Diagnostics;
+    }
+  });
+
+  it('copies an old failure and its reason even after routine lines have buried it', async () => {
+    const b = await makeBridge();
+    w.Diagnostics = { buffer: [
+      { timestamp: '2026-11-30T19:08:00.000Z', level: 'WARN', message: 'Narration engine failed; stepping down a tier', data: { failed: 'pocket', reason: 'Worker init failed' } },
+      ...Array.from({ length: 80 }, () => ({ timestamp: '2026-11-30T19:09:00.000Z', level: 'INFO', message: 'Pocket synth 900ms' })),
+    ] };
+    try {
+      const d = await b.getDiagnostics();
+      expect(d.recentLog.some((l) => /stepping down/.test(l.message))).toBe(false);
+      expect(d.problems).toHaveLength(1);
+      expect(d.problems?.[0].detail).toContain('Worker init failed');
     } finally {
       delete w.Diagnostics;
     }

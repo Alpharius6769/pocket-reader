@@ -1526,6 +1526,9 @@ async function _loadPocketEngine() {
     return true;
   }
   if (!isReload || neuralState !== 'failed') return first;
+  // Everyone who waited on the load that just failed arrives here together.
+  // One of them retries; the rest wait on that retry.
+  if (_pocketReloadRetryPromise) return _pocketReloadRetryPromise;
   _pocketReloadRetryPromise = (async () => {
     for (let attempt = 0; attempt < POCKET_RELOAD_BACKOFF_MS.length; attempt += 1) {
       window.Diagnostics?.log('WARN', 'Narration engine reload failed; retrying before stepping down', {
@@ -1546,6 +1549,15 @@ async function _loadPocketEngine() {
 
 async function _loadPocketEngineOnce(options = {}) {
   const initializationStartedAt = performance.now();
+  // A reset clears state at once and then waits for the terminated worker's heap
+  // to go (see _resetPocketEngineForBackend). Wait for that before allocating.
+  //
+  // This is the ONLY await before the state reads 'loading'. Field report,
+  // iPhone 16, 2026-11-30: a skip during a worker recycle left the cache loop
+  // and playback both waiting here. Each woke, saw 'idle' and awaited again
+  // before marking the load, so each built a worker: two full model sets at
+  // once, and narration fell to the device voice.
+  while (_pocketResetPromise) { try { await _pocketResetPromise; } catch (_) {} }
   const engine = _resolveActiveEngine();
   const settings = window.userProfile?.settings || {};
   // Both neural engines load through this path. They speak the same worker
@@ -1569,10 +1581,6 @@ async function _loadPocketEngineOnce(options = {}) {
     loadedVoiceEngine = null;
   }
 
-  // An engine switch fires the reset without awaiting it (the change handler is
-  // synchronous). Wait for any in-flight teardown before allocating.
-  if (_pocketResetPromise) { try { await _pocketResetPromise; } catch (_) {} }
-
   if (neuralState === 'ready') return true;
   if (neuralState === 'loading') {
     await _engineReadyPromise;
@@ -1580,12 +1588,6 @@ async function _loadPocketEngineOnce(options = {}) {
   }
 
   loadedVoiceEngine = engine;
-
-  // Ensure any corrupted AI caches are wiped before the engine tries to load
-  await _clearCorruptedCacheOnce();
-
-
-
   _setNeuralState('loading');
   try { localStorage.setItem(POCKET_TTS_INIT_PENDING_KEY, String(Date.now())); } catch (_) {}
   if (engine === 'pocket') _beginPocketLoad();
@@ -1595,6 +1597,9 @@ async function _loadPocketEngineOnce(options = {}) {
   });
 
   _setPlayBtnLoading(true);
+
+  // Ensure any corrupted AI caches are wiped before the engine tries to load
+  await _clearCorruptedCacheOnce();
 
   const _setStatus = (msg) => ui.status(msg);
   const _setProgressFill = (pct) => ui.progress(pct);

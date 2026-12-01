@@ -394,6 +394,8 @@ export interface Diagnostics {
   threads: number;
   crossOriginIsolated: boolean;
   recentLog: { at: number; level: 'info' | 'warn' | 'error'; message: string }[];
+  /** Warnings and errors from the whole log, with their detail. Copied, not shown. */
+  problems?: { at: number; level: 'warn' | 'error'; message: string; detail: string }[];
   /** Narration while the page was hidden, newest last. See audio_core.js getLockScreenReport. */
   lockSessions: LockSession[];
 }

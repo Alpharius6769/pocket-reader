@@ -1568,7 +1568,21 @@ export class RealBridge implements CoreBridge {
     const runtime = w.getPocketTtsRuntimeConfig?.() || {};
     // The cores keep their log in `buffer`, stamped `timestamp`. This read two
     // names that do not exist, so the log shown (and copied) was always empty.
-    const logs: any[] = (Array.isArray(w.Diagnostics?.buffer) ? w.Diagnostics.buffer : []).slice(-60);
+    const buffer: any[] = Array.isArray(w.Diagnostics?.buffer) ? w.Diagnostics.buffer : [];
+    const logs = buffer.slice(-60);
+    const at = (l: any) => Date.parse(l.timestamp) || Number(l.at || l.ts || l.time) || Date.now();
+    // Warnings and errors from the whole buffer, with the detail the cores
+    // logged beside them. A failure is usually followed by enough routine
+    // lines to push it out of the last sixty, and its reason is in the detail.
+    const detail = (l: any) => {
+      try { return l.data == null ? '' : JSON.stringify(l.data).slice(0, 400); } catch { return ''; }
+    };
+    const problems = buffer.filter((l) => /err|warn/i.test(String(l.level))).slice(-40).map((l) => ({
+      at: at(l),
+      level: /err/i.test(l.level) ? 'error' as const : 'warn' as const,
+      message: String(l.message || l.msg || '').slice(0, 400),
+      detail: detail(l),
+    }));
     const controller = navigator.serviceWorker?.controller;
     return {
       appVersion: 'v2',
@@ -1580,8 +1594,9 @@ export class RealBridge implements CoreBridge {
       threads: Number(runtime.wasmThreadCount) || 1,
       crossOriginIsolated: window.crossOriginIsolated === true,
       lockSessions: Array.isArray(w.getLockScreenReport?.()) ? w.getLockScreenReport() : [],
+      problems,
       recentLog: logs.map((l: any) => ({
-        at: Date.parse(l.timestamp) || Number(l.at || l.ts || l.time) || Date.now(),
+        at: at(l),
         level: /err/i.test(l.level) ? 'error' : /warn/i.test(l.level) ? 'warn' : 'info',
         message: String(l.message || l.msg || ''),
       })),

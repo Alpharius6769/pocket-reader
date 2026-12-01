@@ -115,6 +115,38 @@ test('reloading an engine that already ran retries before stepping down', async 
   assert.match(once, /if \(!options\.suppressDegrade\) _degradeNarrationEngine\(engineLabel, e\);/);
 });
 
+// ── One engine load at a time ───────────────────────────────────────────────
+// Symptom (iPhone 16, 2026-11-30): skipping ahead dropped narration to the
+// device voice. A reset was settling when both the cache loop and playback
+// asked for the engine; each waited on the reset, woke, saw 'idle' and awaited
+// once more before marking the load, so each built a worker. Reproduced
+// headlessly: two workers posted 'init' in the same millisecond.
+
+test('nothing awaits between finding the engine idle and marking it loading', async () => {
+  const audio = await read('public/assets/js/audio_core.js');
+  const once = slice(audio, 'async function _loadPocketEngineOnce(options = {}) {', '\n}\n\n// A failed engine');
+  const marked = once.indexOf("_setNeuralState('loading');");
+  assert.ok(marked > 0, 'the load must still mark itself');
+  const before = once.slice(0, marked);
+  const idleCheck = before.lastIndexOf("if (neuralState === 'loading') {");
+  assert.ok(idleCheck > 0, 'a caller that finds a load in flight must wait on it');
+  // Only the wait on that in-flight load may sit after the reset wait, and it returns.
+  const code = before.replace(/^\s*\/\/.*$/gm, '');
+  const awaits = [...code.matchAll(/\bawait\s+([A-Za-z_.]+)/g)].map((m) => m[1]);
+  assert.deepEqual(awaits, ['_pocketResetPromise', '_engineReadyPromise'],
+    'any other await here lets a second caller start a second engine');
+  assert.ok(before.indexOf('await _pocketResetPromise') < before.indexOf('const engine = _resolveActiveEngine();'),
+    'the reset wait comes first, so everything after it runs in one step');
+  assert.match(once.slice(idleCheck, marked), /await _engineReadyPromise;\s*\n\s*return neuralState === 'ready';/);
+  assert.ok(once.indexOf('await _clearCorruptedCacheOnce();') > marked, 'the cache wipe runs inside the load');
+
+  const wrapper = slice(audio, 'async function _loadPocketEngine() {', '\nasync function _loadPocketEngineOnce(');
+  const failed = wrapper.indexOf("if (!isReload || neuralState !== 'failed') return first;");
+  const retry = wrapper.indexOf('_pocketReloadRetryPromise = (async () => {');
+  assert.match(wrapper.slice(failed, retry), /if \(_pocketReloadRetryPromise\) return _pocketReloadRetryPromise;/,
+    'callers that waited on the same failed load must share one retry');
+});
+
 // ── Gentle emotion actually reaches the render ──────────────────────────────
 // Symptom (found by tools/longform_bench.mjs): expressive narration was flat.
 // Every shipped voice lists only a neutral reference FILE, and the delivery
