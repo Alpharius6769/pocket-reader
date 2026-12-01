@@ -26,10 +26,12 @@ try {
   browser = await engine.launch();
   const ctx = await browser.newContext({ serviceWorkers: isWebKit ? 'block' : 'allow' });
   ctx.setDefaultTimeout(20_000);
+  let offline = false;
   await ctx.route('**/*', async (route) => {
     const request = route.request();
     const address = new URL(request.url());
     if (address.origin === new URL(url).origin) return route.continue();
+    if (offline) return route.abort('internetdisconnected');
     const headers = {
       'access-control-allow-origin': new URL(url).origin, 'access-control-allow-credentials': 'true',
       'access-control-allow-methods': 'POST, GET, OPTIONS',
@@ -47,7 +49,6 @@ try {
     page.on('response', (r) => {
       if (r.url().includes('/audio_core.js?') && r.ok()) audioURL = r.url();
     });
-    await page.clock.install();
     await page.goto(url);
     await page.waitForFunction(() => window.__pocketCoreBridge?.kind === 'real');
     if (!isWebKit) await page.waitForFunction(() => !!navigator.serviceWorker.controller);
@@ -89,15 +90,16 @@ try {
   await writeFile(join(site, 'sw.js'), worker.replace(entry, next).replace(/(var CACHE_NAME = '[^']+)/, '$1-smoke'));
   const checked = page.waitForResponse((response) => response.url() === new URL('./', url).href &&
     response.request().resourceType() === 'fetch');
-  await page.clock.fastForward(16_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await checked;
   if (!isWebKit) await page.waitForFunction(async (next) =>
     !!(await caches.match(new URL('app/' + next, document.baseURI))), next);
-  await page.clock.fastForward(360_000);
   assert.ok((await page.locator('script[type=module][src]').getAttribute('src')).endsWith(entry));
-  await page.evaluate(() => { window.isPlaying = false; });
   const navigation = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame());
-  await page.clock.fastForward(60_000);
+  await page.evaluate(() => {
+    window.isPlaying = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
   await navigation;
   await page.waitForFunction((key) => window.__pocketCoreBridge?.getCurrentStory()?.key === key &&
     window.__pocketCoreBridge.getPlayback().position.paragraph === 2, key);
@@ -109,10 +111,19 @@ try {
   if (!isWebKit) {
     assert.deepEqual(await page.evaluate(async () => Promise.all(['pocket-onnx-models-v1', 'sibling-site'].map(async (name) =>
       (await (await caches.open(name)).match('./sentinel'))?.text()))), ['preserved', 'preserved']);
-    await ctx.setOffline(true);
-    await page.reload();
-    await page.waitForFunction(() => window.__pocketCoreBridge?.kind === 'real');
-    assert.ok((await page.locator('script[type=module][src]').getAttribute('src')).endsWith(next));
+    offline = true;
+    const closed = once(server, 'exit');
+    server.kill();
+    await closed;
+    await page.close();
+    const reopened = await ctx.newPage();
+    const response = await reopened.goto(url, { waitUntil: 'commit' });
+    assert.ok(response?.fromServiceWorker(), 'offline shell served by the service worker');
+    await reopened.waitForFunction(() => window.__pocketCoreBridge?.kind === 'real');
+    assert.ok((await reopened.locator('script[type=module][src]').getAttribute('src')).endsWith(next));
+    const saved = await reopened.evaluate(async (key) =>
+      (await window.__pocketCoreBridge.loadStory({ kind: 'key', key })).chapters[0].paragraphs, key);
+    assert.deepEqual(saved, paragraphs);
   }
   console.log(`Update smoke passed in ${engine.name()}: deferred during playback, automatic upgrade, position and bookmark preserved.`);
 } finally {
