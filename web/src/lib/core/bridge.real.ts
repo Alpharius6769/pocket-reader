@@ -1063,7 +1063,7 @@ export class RealBridge implements CoreBridge {
         w.addToLibrary({
           title: summary.title, author: summary.author, url, synopsis: summary.synopsis || '',
           words: summary.words ? summary.words.toLocaleString() : '-', totalChapters: summary.chapterCount || 0,
-          fandoms: summary.fandoms || [], tags: summary.tags || [],
+          fandoms: [...(summary.fandoms ?? [])], tags: [...(summary.tags ?? [])],
         });
         const added = this.libraryStoryByUrl(url);
         if (!added) throw new BridgeError('not-found', 'That story could not be added.');

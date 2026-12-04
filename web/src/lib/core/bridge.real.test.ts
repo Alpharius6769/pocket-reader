@@ -386,7 +386,10 @@ describe('RealBridge', () => {
     try {
       const b = await makeBridge();
       const url = 'https://archiveofourown.org/works/77';
-      const summary = { key: url, title: 'New One', author: 'B', source: 'hmofa' as const, url, chapterCount: 3 };
+      const summary = {
+        key: url, title: 'New One', author: 'B', source: 'hmofa' as const, url, chapterCount: 3,
+        tags: new Proxy(['Drama'], {}), fandoms: new Proxy(['Original Work'], {}),
+      };
       const observed: string[] = [];
       b.on('library', (entries) => observed.push(entries.some((entry) => entry.story.key === 's_new') ? 'updated' : 'missing'));
       b.on('notice', (notice) => observed.push(notice.level));
@@ -395,8 +398,10 @@ describe('RealBridge', () => {
       fire(CORE_EVENT.PARAGRAPH);
       await vi.advanceTimersByTimeAsync(0);
 
-      await b.library.add({ kind: 'url', url }, summary);
+      const entry = await b.library.add({ kind: 'url', url }, summary);
 
+      expect(entry.story.tags).toEqual(['Drama']);
+      expect(entry.story.fandoms).toEqual(['Original Work']);
       expect(observed).toEqual(['updated', 'success']);
       await vi.advanceTimersByTimeAsync(1500);
       expect(observed).toEqual(['updated', 'success']);
