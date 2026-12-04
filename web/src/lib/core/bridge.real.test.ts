@@ -381,6 +381,30 @@ describe('RealBridge', () => {
     expect(entry.story).toMatchObject({ key: 's_new', title: 'New One' });
   });
 
+  it('publishes an Anthronomicon addition before success, even with a progress update queued', async () => {
+    vi.useFakeTimers();
+    try {
+      const b = await makeBridge();
+      const url = 'https://archiveofourown.org/works/77';
+      const summary = { key: url, title: 'New One', author: 'B', source: 'hmofa' as const, url, chapterCount: 3 };
+      const observed: string[] = [];
+      b.on('library', (entries) => observed.push(entries.some((entry) => entry.story.key === 's_new') ? 'updated' : 'missing'));
+      b.on('notice', (notice) => observed.push(notice.level));
+      w.currentStory = { ...story(), chapters: [{ title: 'One', paragraphs: ['a'] }] };
+      w.addToLibrary = vi.fn((data: any) => w.userProfile.library.push({ storyKey: 's_new', ...data }));
+      fire(CORE_EVENT.PARAGRAPH);
+      await vi.advanceTimersByTimeAsync(0);
+
+      await b.library.add({ kind: 'url', url }, summary);
+
+      expect(observed).toEqual(['updated', 'success']);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(observed).toEqual(['updated', 'success']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses to save another story offline while one is playing, instead of swapping it', async () => {
     const b = await makeBridge();
     w.currentStory = { ...story({ storyKey: 's_playing' }), chapters: [{ title: 'One', paragraphs: ['a'] }] };

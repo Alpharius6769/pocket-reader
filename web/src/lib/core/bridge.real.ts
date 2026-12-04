@@ -507,11 +507,14 @@ export class RealBridge implements CoreBridge {
   }
 
   private scheduleLibrary(delay = 0) {
-    if (this.libraryTimer) return;
-    this.libraryTimer = setTimeout(async () => {
-      this.libraryTimer = null;
-      this.emit('library', await this.library.list());
-    }, delay);
+    if (this.libraryTimer !== null) return;
+    this.libraryTimer = setTimeout(() => void this.publishLibrary(), delay);
+  }
+
+  private async publishLibrary() {
+    if (this.libraryTimer !== null) clearTimeout(this.libraryTimer);
+    this.libraryTimer = null;
+    this.emit('library', await this.library.list());
   }
 
   /* ---------------------------------------------------------- snapshot */
@@ -1049,7 +1052,10 @@ export class RealBridge implements CoreBridge {
       }
       const target = ref.kind === 'key' ? ref.key : ref.url;
       const existing = this.libraryStory(target) || this.libraryStoryByUrl(target);
-      if (existing) return this.toEntry(existing);
+      if (existing) {
+        await this.publishLibrary();
+        return this.toEntry(existing);
+      }
       const url = ref.kind === 'url' ? ref.url : summary?.url;
       if (summary && url) {
         // What the row already shows is enough for a library entry. Nothing is
@@ -1067,7 +1073,7 @@ export class RealBridge implements CoreBridge {
           added.declaredChapters = summary.chapterCount;
           save();
         }
-        this.scheduleLibrary();
+        await this.publishLibrary();
         this.notice('success', `Added “${added.title}” to your library`, 'holding');
         return this.toEntry(added);
       }
@@ -1085,7 +1091,7 @@ export class RealBridge implements CoreBridge {
       }
       const added = fetched ? this.libraryStory(keyOf(fetched)) || fetched : null;
       if (!added) throw new BridgeError('not-found', 'That story could not be added.');
-      this.scheduleLibrary();
+      await this.publishLibrary();
       return this.toEntry(added);
     },
     remove: async (key) => {
