@@ -55,25 +55,8 @@ test('only Content-Length may size the download buffer', async () => {
 // Up to POCKET_MAX_QUALITY_RETRIES identical renders, the first preceded by an
 // 86 MB session teardown and rebuild.
 
-test('quality-guard retries are skipped when a re-render cannot differ', async () => {
+test('Pocket can retry quality failures with a fresh render', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /const deterministicEngine = _isStyleTts2Engine\(route\.engine\);/);
-  // An attempt that produced nothing to judge is a broken attempt, not a
-  // verdict, and a fresh worker really can fix it.
-  assert.match(audio, /const hadNothingToJudge = Boolean\(first\.error\) \|\| !\(first\.result\?\.audio\?\.length > 0\);/);
-  assert.match(audio, /const retryCouldDiffer = !deterministicEngine \|\| hadNothingToJudge;/);
-  assert.match(audio, /const allowQualityRetry = qualityRetryNeeded && retryCouldDiffer && canResetSharedEngine\(\);/);
-  // And the skip is visible, or it looks like the guard simply stopped running.
-  assert.match(audio, /quality guard kept the first render \(a retry renders identical audio\)/);
-});
-
-test('Pocket still retries, because its renders genuinely differ', async () => {
-  const audio = await read('public/assets/js/audio_core.js');
-  // retryLevel reaches the seed and the temperature, which only Pocket reads.
-  assert.match(audio, /_artifactCappedTemperature\(tuning\.temperature, paragraphEmotion, retryLevel\)/);
-  for (const file of ['kokoro_worker.js']) {
-    const worker = await read(`public/assets/js/${file}`);
-    assert.ok(!/opts\.temperature/.test(worker), `${file} does not read temperature`);
-    assert.ok(!/opts\.voiceSeed|opts\.seed\b/.test(worker), `${file} does not read a seed`);
-  }
+  assert.match(audio, /const allowQualityRetry = qualityRetryNeeded && canResetSharedEngine\(\)/);
+  assert.match(audio, /if \(allowQualityRetry\)/);
 });

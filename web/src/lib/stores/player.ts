@@ -11,7 +11,7 @@ export interface PlayerState {
   chapterCount: number;
   speed: number;
   engine: EngineId;
-  voice: VoiceId;
+  voice: VoiceId | null;
   sleep: SleepTimer;
   buffer: { ready: number; target: number };
   engineState: EngineState;

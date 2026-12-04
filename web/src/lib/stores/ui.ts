@@ -59,7 +59,7 @@ export const ui = writable<UiState>({
   ...savedTab(),
   sheet: null,
   settingsStack: ['root'],
-  discoverMode: 'search',
+  discoverMode: 'catalog',
   libraryView: 'grid',
   toasts: [],
   virtue: { mood: 'waving', line: null, at: 0 },

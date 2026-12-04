@@ -41,17 +41,17 @@
       value={engine}
       options={[
         { value: 'pocket', label: 'Pocket' },
-        { value: 'kokoro', label: 'Kokoro' },
+        { value: 'webspeech', label: 'Device Voice' },
       ]}
       onchange={(v: EngineId) => attempt(() => bridge().setEngine(v))}
     />
     <p class="hint">{$layout === 'desktop' ? ENGINES[engine].desktopBlurb : ENGINES[engine].blurb}</p>
-    {#if $player.engineState.deviceVoice}
+    {#if engine === 'pocket' && $player.engineState.deviceVoice}
       <p class="hint device" role="status">Right now this device's own voice is reading: it could not run {ENGINES[engine].name}. The voices below apply once it can.</p>
     {/if}
   </section>
 
-  {#each groups as g (g.label)}
+  {#each engine === 'pocket' ? groups : [] as g (g.label)}
     <section class="block">
       <h3 class="eyebrow">{g.label}</h3>
       <ul class="voices" role="radiogroup" aria-label={g.label}>

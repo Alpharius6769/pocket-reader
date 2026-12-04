@@ -3,7 +3,8 @@
 // POCKET READER SERVICE WORKER (ES5 COMPATIBLE)
 // ==========================================
 
-var CACHE_NAME = 'pocket-reader-core-v405';
+var CACHE_NAME = 'pocket-reader-core-v412';
+var FORCE_REFRESH_REVISION = 412;
 
 // Production is served from a SUBPATH (alpharius6769.github.io/pocket-reader/),
 // so a root-absolute '/' is a different URL from the shell this worker actually
@@ -74,7 +75,6 @@ function updateAppCache(request, response) {
 //
 // The test used to name one file, Pocket's, and nothing else. Inside a
 // ?tts_fast=1 isolated session that meant Pocket's worker started and every
-// OTHER worker died on construction: kokoro_worker.js could never synthesize a
 // single paragraph (audio_core caught the empty error and fell back to the
 // device voice -- persisting 'webspeech' as the engine, which then suppressed
 // the cache modal on every later story open), and device_benchmark_worker.js
@@ -133,10 +133,9 @@ var OPTIONAL_ASSETS = [
 // connection these are the most likely single fetch to fail -- and losing the
 // offline shell is a far worse outcome than re-fetching these on first play.
 var DEFERRED_ASSETS = [
-    'assets/js/buffer_manager.js?v=buffer-v154',
-    'assets/js/audio_core.js?v=audio-v283',
-    'assets/js/pocket_worker.js?v=pocket-worker-v149',
-    'assets/js/kokoro_worker.js?v=kokoro-v62',
+    'assets/js/buffer_manager.js?v=buffer-v163',
+    'assets/js/audio_core.js?v=audio-v294',
+    'assets/js/pocket_worker.js?v=pocket-worker-v157',
     'assets/js/pocket_pcm_worklet.js?v=pcm-v2'
 ];
 
@@ -146,23 +145,23 @@ var CORE_ASSETS = [
     'assets/js/core_events.js?v=core-events-v11',
     'assets/js/tts_pronunciation_core.js?v=pron-v39',
     'assets/js/device_catalog.js?v=catalog-v14',
-    'assets/js/pocket_backend_policy.js?v=backend-v70',
+    'assets/js/pocket_backend_policy.js?v=backend-v82',
     'assets/js/pocket_performance_policy.js?v=performance-v2',
     'assets/js/safe_storage.js?v=safe-storage-v1',
     'assets/js/native_app_key.js?v=native-key-v1',
     'assets/js/diagnostics.js?v=diag-v9',
-    'assets/js/api_core.js?v=search-v53',
+    'assets/js/api_core.js?v=search-v57',
     'assets/js/engine_utils.js',
-    'assets/js/library_core.js?v=library-core-v8',
+    'assets/js/library_core.js?v=library-core-v16',
     'assets/js/data_transfer.js?v=transfer-v5',
-    'assets/js/device_setup.js?v=device-setup-v62',
-    'assets/js/library_manager.js?v=library-v124',
+    'assets/js/device_setup.js?v=device-setup-v71',
+    'assets/js/library_manager.js?v=library-v135',
     'assets/js/hmofa_masterlist.js?v=hmofa-list-v17',
     'assets/js/hmofa_catalog_core.js?v=hmofa-core-v4',
     'assets/js/hmofa_community.js?v=hmofa-community-v4',
     'assets/js/hmofa_preferences.js?v=hmofa-prefs-v6',
-    'assets/js/narration_runtime_loader.js?v=narration-loader-v171',
-    'assets/js/storage_core.js?v=storage-v63',
+    'assets/js/narration_runtime_loader.js?v=narration-loader-v179',
+    'assets/js/storage_core.js?v=storage-v71',
     // Imported, unversioned, by library_manager.js.
     'assets/js/motion_lite.js'
     /* __V2_APP_ASSETS__ */
@@ -211,30 +210,40 @@ self.addEventListener('install', function (event) {
 });
 
 // 2. ACTIVATION & CLEANUP
+function reloadExistingAppWindows() {
+    var shell = new URL(SHELL_URL);
+    return self.clients.matchAll({ type: 'window' }).then(function (clients) {
+        clients.forEach(function (client) {
+            var url = new URL(client.url);
+            if (url.origin !== shell.origin ||
+                (url.pathname !== shell.pathname && url.pathname !== shell.pathname + 'index.html')) return;
+            if (url.searchParams.has('mock') || url.searchParams.has('sim')) return;
+            url.searchParams.set('pr_release', String(FORCE_REFRESH_REVISION));
+            client.navigate(url.href).catch(function (error) {
+                console.warn('[Service Worker] Release refresh deferred:', error);
+            });
+        });
+    });
+}
+
 self.addEventListener('activate', function (event) {
-    // Delete old caches if the CACHE_NAME version is updated, then claim clients
-    event.waitUntil(
-        caches.keys()
-            .then(function (cacheNames) {
-                return Promise.all(
-                    cacheNames.map(function (cacheName) {
-                        if (cacheName !== CACHE_NAME && cacheName.indexOf('pocket-reader-core-v') === 0) {
-                            console.log('[Service Worker] Clearing old cache:', cacheName);
-                            return caches.delete(cacheName);
-                        }
-                    })
-                );
-            })
+    event.waitUntil(caches.keys().then(function (cacheNames) {
+        var oldAppCaches = cacheNames.filter(function (name) {
+            return name !== CACHE_NAME && /^pocket-reader-core-v\d+(?:-|$)/.test(name);
+        });
+        var refresh = oldAppCaches.some(function (name) {
+            return Number(/^pocket-reader-core-v(\d+)/.exec(name)[1]) < FORCE_REFRESH_REVISION;
+        });
+        return Promise.all(oldAppCaches.map(function (name) { return caches.delete(name); }))
+            .then(function () { return self.clients.claim(); })
             .then(function () {
-                return self.clients.claim();
-            })
-            .catch(function (err) {
-                console.error('[Service Worker] Activation failed:', err);
-            })
-    );
+                if (refresh) return reloadExistingAppWindows();
+            });
+    }).catch(function (error) {
+        console.error('[Service Worker] Activation failed:', error);
+    }));
 });
 
-// 3. PUSH NOTIFICATIONS
 self.addEventListener('push', function (event) {
     var payload = {};
     try { payload = event.data ? event.data.json() : {}; } catch (_) {}
@@ -343,6 +352,14 @@ self.addEventListener('fetch', function (event) {
             return;
         }
         var isolateNarration = url.searchParams.get('tts_fast') === '1';
+        if (url.searchParams.get('pr_release') === String(FORCE_REFRESH_REVISION)) {
+            event.respondWith(caches.open(CACHE_NAME).then(function (cache) {
+                return cache.match(SHELL_URL);
+            }).then(function (response) {
+                return response ? (isolateNarration ? withNarrationIsolation(response) : response) : fetch(event.request);
+            }));
+            return;
+        }
         // Offline fails fast, but the connection mobile users actually have is
         // weak rather than absent — and a hanging request used to burn a full
         // 6s on a blank screen before falling back to a shell already sitting

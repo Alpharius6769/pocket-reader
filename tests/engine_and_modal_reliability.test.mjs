@@ -154,10 +154,7 @@ test('the close path that stranded the queue now releases it', async () => {
 
 // ── The tier ladder still behaves ───────────────────────────────────────────
 
-test('the engine ladder is unchanged by these fixes', () => {
-  assert.deepEqual([...policy.NARRATION_ENGINE_TIERS], ['webspeech', 'kokoro', 'pocket']);
-  for (const engine of policy.NEURAL_ENGINE_TIERS) {
-    if (engine === 'pocket') continue;
-    assert.equal(policy.voicesForEngine(engine).length, 6, `${engine} ships six voices`);
-  }
+test('only Pocket is a neural engine', () => {
+  assert.equal(policy.isNeuralEngine('pocket'), true);
+  assert.equal(policy.isNeuralEngine('webspeech'), false);
 });

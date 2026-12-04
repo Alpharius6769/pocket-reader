@@ -135,13 +135,12 @@ function position(): Position {
 }
 
 function activeEngine(): EngineId {
-  return w._resolveActiveEngine?.() === 'kokoro' ? 'kokoro' : 'pocket';
+  return w._resolveActiveEngine?.() === 'webspeech' ? 'webspeech' : 'pocket';
 }
 
 /** The phone's own speech voice is what would narrate right now. */
 function deviceVoiceActive(): boolean {
-  const engine = w._resolveActiveEngine?.();
-  return typeof engine === 'string' && engine !== 'pocket' && engine !== 'kokoro';
+  return activeEngine() === 'webspeech';
 }
 
 function settingsBag(): Record<string, any> {
@@ -178,7 +177,7 @@ function stripHtml(html: string): string {
 }
 
 /** Progress the cores announce that this UI already shows on the player. */
-const CORE_CHATTER = /^(?:Pocket|Kokoro) TTS loaded!|^Preparing neural voice\b|^Voice engine changed\. Recaching|^Voice changed - re-caching/i;
+const CORE_CHATTER = /^Pocket TTS loaded!|^Preparing neural voice\b|^Voice engine changed\. Recaching|^Voice changed - re-caching/i;
 
 /**
  * The cores' dialogs carry buttons this UI does not have ("Open Story in New
@@ -412,7 +411,7 @@ export class RealBridge implements CoreBridge {
   }
 
   private engineStatusNow(): EngineState['status'] {
-    if (w._pocketNeuralEngineUnavailable) return 'error';
+    if (deviceVoiceActive()) return typeof w.speechSynthesis?.speak === 'function' ? 'ready' : 'error';
     const s = w.getNarrationEngineStatus?.();
     return s === 'ready' ? 'ready' : s === 'loading' ? 'loading' : s === 'failed' ? 'error' : 'idle';
   }
@@ -425,8 +424,11 @@ export class RealBridge implements CoreBridge {
       engine: activeEngine(),
       backend: runtime.selectedBackend === 'webgpu' ? 'webgpu' : 'wasm',
     };
-    if (deviceVoiceActive()) next.deviceVoice = true;
-    else delete next.deviceVoice;
+    if (deviceVoiceActive()) {
+      next.status = this.engineStatusNow();
+      next.deviceVoice = true;
+      delete next.backend;
+    } else delete next.deviceVoice;
     if (next.status !== 'loading') {
       delete next.stage; delete next.loadedBytes; delete next.totalBytes;
       if (patch.message === undefined) delete next.message;
@@ -541,7 +543,7 @@ export class RealBridge implements CoreBridge {
     const none = { storyKey, ready: 0, target: 0, preparing: false, ok: false, known: true };
     if (!story) return none;
     // The device voice renders nothing ahead.
-    if (!['pocket', 'kokoro'].includes(w._resolveActiveEngine?.() ?? 'pocket')) return { ...none, ok: true };
+    if (deviceVoiceActive()) return { ...none, ok: true };
     if (typeof w.isNarrationRunwayReady !== 'function') return { ...none, target: 10, known: false };
     const snap = w.getNarrationRunway?.();
     if (!snap || !snap.current) return { ...none, target: 10, ok: !!w.isNarrationRunwayReady() };
@@ -880,6 +882,9 @@ export class RealBridge implements CoreBridge {
   }
 
   async setEngine(engine: EngineId) {
+    if (engine === 'pocket' && w._pocketDeviceVoiceOnly) {
+      throw new BridgeError('blocked', 'This device supports Device Voice. Pocket needs a newer device.');
+    }
     if (engine === activeEngine() && localStorage.getItem(ENGINE_OVERRIDE_KEY) === engine) return;
     const wasPlaying = !!w.isPlaying;
     this.switching = true;
@@ -936,10 +941,8 @@ export class RealBridge implements CoreBridge {
       // cores' own answer to a voice change is to render the whole story again,
       // once per voice tried.
       await w.onVoiceSelectionChange(voice, { confirm: false, recache: false });
-      if (v.engine === 'pocket') {
-        settingsBag().pocketVoice = voice;
-        settingsBag().pocketVoiceChosen = true; // a later default change leaves it alone
-      } else settingsBag().kokoroVoice = voice;
+      settingsBag().pocketVoice = voice;
+      settingsBag().pocketVoiceChosen = true;
       save();
       // Switch over now, not a paragraph later: drop the old-voice clip (Play
       // used to resume it) and render the current paragraph again in the new
@@ -975,7 +978,7 @@ export class RealBridge implements CoreBridge {
     const v = VOICES.find((x) => x.id === voice);
     if (!v) throw new BridgeError('not-found', 'Unknown voice.');
     if (w.isPlaying) throw new BridgeError('busy', 'Pause the story to hear a voice sample.');
-    if (v.engine !== activeEngine()) throw new BridgeError('busy', `Switch to ${v.engine === 'pocket' ? 'Pocket' : 'Kokoro'} to preview this voice.`);
+    if (v.engine !== activeEngine()) throw new BridgeError('busy', `Switch to Pocket to preview this voice.`);
     await w.ensureNarrationRuntime?.();
     const sample = `Hello. I'm ${v.name}, and I'd be glad to read to you.`;
     const voiceId = v.engine === 'pocket' ? w.resolveVoiceWithSentiment?.('pocket', voice, sample) || voice : voice;
@@ -1018,6 +1021,7 @@ export class RealBridge implements CoreBridge {
   /* ----------------------------------------------------------- offline */
 
   async startCaching(key: StoryKey) {
+    if (deviceVoiceActive()) throw new BridgeError('blocked', 'Switch to Pocket to save offline narration. Device Voice reads story text directly.');
     if (!w.currentStory || keyOf(w.currentStory) !== key) {
       // The cores save the story that is open, so saving another one means
       // opening it. Doing that behind a story that is playing swapped the
@@ -1212,12 +1216,12 @@ export class RealBridge implements CoreBridge {
     const s = settingsBag();
     const v2 = uiBag();
     const override = localStorage.getItem(ENGINE_OVERRIDE_KEY);
-    const engine: EngineId = override === 'kokoro' || override === 'pocket' ? override : activeEngine();
+    const engine: EngineId = override === 'pocket' && !w._pocketDeviceVoiceOnly ? 'pocket' : activeEngine();
     return {
       engine,
       voice: {
         pocket: (VOICES.find((v) => v.engine === 'pocket' && v.id === w.canonicalPocketVoice?.(s.pocketVoice))?.id || 'paul') as Settings['voice']['pocket'],
-        kokoro: (VOICES.find((v) => v.engine === 'kokoro' && v.id === s.kokoroVoice)?.id || 'af_heart') as Settings['voice']['kokoro'],
+        webspeech: null,
       },
       speed: Number(s.speed) || 1,
       expressive: s.expressiveProsody !== false,
@@ -1262,15 +1266,10 @@ export class RealBridge implements CoreBridge {
       }
     }
     if (patch.engine && patch.engine !== this.settingsNow().engine) await this.setEngine(patch.engine);
-    if (patch.voice) {
-      const current = this.settingsNow();
-      for (const engine of ['pocket', 'kokoro'] as const) {
-        const next = patch.voice[engine];
-        if (next && next !== current.voice[engine]) {
-          if (engine === activeEngine()) await this.setVoice(next);
-          else if (engine === 'pocket') s.pocketVoice = next; else s.kokoroVoice = next;
-        }
-      }
+    const nextVoice = patch.voice?.pocket;
+    if (nextVoice && nextVoice !== this.settingsNow().voice.pocket) {
+      if (activeEngine() === 'pocket') await this.setVoice(nextVoice);
+      else s.pocketVoice = nextVoice;
     }
     if (patch.speed !== undefined) this.setSpeed(patch.speed);
     if (patch.expressive !== undefined) {
@@ -1426,7 +1425,12 @@ export class RealBridge implements CoreBridge {
   /* -------------------------------------------------------------- data */
 
   async deviceSupport(): Promise<DeviceSupport> {
+    const engineBefore = activeEngine();
     const result = await w.checkPocketDeviceSupport?.();
+    if (activeEngine() !== engineBefore) {
+      this.updateEngine({ status: this.engineStatusNow() });
+      this.emit('settings', this.settingsNow());
+    }
     return result ?? { status: 'supported', label: '', options: [] };
   }
 
@@ -1575,7 +1579,10 @@ export class RealBridge implements CoreBridge {
     // logged beside them. A failure is usually followed by enough routine
     // lines to push it out of the last sixty, and its reason is in the detail.
     const detail = (l: any) => {
-      try { return l.data == null ? '' : JSON.stringify(l.data).slice(0, 400); } catch { return ''; }
+      try {
+        const data = l.details ?? l.data;
+        return data == null ? '' : JSON.stringify(data).slice(0, 400);
+      } catch { return ''; }
     };
     const problems = buffer.filter((l) => /err|warn/i.test(String(l.level))).slice(-40).map((l) => ({
       at: at(l),
@@ -1585,7 +1592,7 @@ export class RealBridge implements CoreBridge {
     }));
     const controller = navigator.serviceWorker?.controller;
     return {
-      appVersion: 'v2',
+      appVersion: import.meta.env.VITE_APP_VERSION ?? '2.0.0',
       coreVersion: String(runtime.modelRevision || ''),
       serviceWorker: controller ? new URL(controller.scriptURL).search || 'active' : 'none',
       device: navigator.userAgent,

@@ -13,7 +13,7 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 // playback render cancelled the playback render instead. Pocket always gated
 // this on the active job id.
 
-for (const file of ['kokoro_worker.js', 'pocket_worker.js']) {
+for (const file of ['pocket_worker.js']) {
   test(`${file}: cancel stops only the job it names`, async () => {
     const worker = await read(`public/assets/js/${file}`);
     const from = worker.indexOf("type === 'cancel_generation'");
@@ -25,11 +25,7 @@ for (const file of ['kokoro_worker.js', 'pocket_worker.js']) {
 
 // ── The timeout counted time spent waiting in the queue ─────────────────────
 
-test('every worker announces when a job actually starts, with its id', async () => {
-  for (const file of ['kokoro_worker.js']) {
-    const worker = await read(`public/assets/js/${file}`);
-    assert.match(worker, /self\.postMessage\(\{ type: 'generation_started', id: task\.jobId \}\);/, file);
-  }
+test('Pocket announces when a job actually starts, with its id', async () => {
   const pocket = await read('public/assets/js/pocket_worker.js');
   // It was posted before, without an id, and nothing listened.
   assert.match(pocket, /postMessage\(\{ type: "generation_started", id: jobId \}\);/);
@@ -39,7 +35,7 @@ test('the main thread restarts a job\'s timeout when the job starts', async () =
   const audio = await read('public/assets/js/audio_core.js');
   // [^\n]* rather than .*: the file is CRLF, and `.` will not cross the \r.
   assert.match(audio, /\} else if \(data\.type === 'generation_started'\) \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*ttsQueue\[data\.id\]\?\.onStarted\?\.\(\);/);
-  assert.match(audio, /if \(ttsQueue\[id\]\) ttsQueue\[id\]\.onStarted = \(\) => \{ started = true; start = Date\.now\(\); \};/);
+  assert.match(audio, /if \(ttsQueue\[id\]\) ttsQueue\[id\]\.onStarted = \(\) => \{\s*started = true;\s*start = Date\.now\(\);/);
 });
 
 test('a job that has not started can only time out as a dead worker', async () => {
@@ -48,7 +44,7 @@ test('a job that has not started can only time out as a dead worker', async () =
   // sized to something else. A short cache job queued behind a long playback
   // render used to time out without running -- and the timeout's retry path
   // resets the engine, tearing down the render it was waiting on.
-  assert.match(audio, /const budgetMs = \(\) => \(started\s*\n\s*\? currentTimeoutMs\(\)\s*\n\s*: Math\.max\(currentTimeoutMs\(\), BACKGROUND_TIMEOUT_MS\)\);/);
+  assert.match(audio, /const budgetMs = \(\) => \(started\s*\n\s*\? currentTimeoutMs\(\)\s*\n\s*: \(document\.hidden \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS\)\);/);
   assert.match(audio, /const timeoutMs = budgetMs\(\);/);
   assert.match(audio, /timerObj = setTimeout\(check, Math\.min\(POLL_MS, budgetMs\(\)\)\);/);
   assert.ok(!/const timeoutMs = currentTimeoutMs\(\);/.test(audio), 'the check must use the start-aware budget');

@@ -49,7 +49,7 @@ test('a later page load reads the measurement back out of the stored record', ()
   const desktop = (headroom) => policy.selectNarrationEngine({ capability: { platform: 'desktop' }, storage: storageWith(record(headroom)) });
   assert.equal(desktop(900).engine, 'pocket');
   assert.match(desktop(900).reason, /measured 900 MB/);
-  assert.equal(desktop(500).engine, 'kokoro');
+  assert.equal(desktop(500).engine, 'webspeech');
   assert.equal(resolveIos(storageWith(record(300))).engine, 'pocket');
 });
 

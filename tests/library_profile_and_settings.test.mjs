@@ -123,36 +123,30 @@ test('the boot chain that hangs off the profile read is still intact', async () 
   // These all live INSIDE loadLocalData, so the missing call disabled every one
   // of them for everyone, not just local persistence.
   assert.ok(!body.includes('checkCloudSyncOnStartup'), 'cloud sync was retired');
-  for (const step of ['sanitizeProfileLibrary(window.userProfile, { purgeStorage: true })', '_loadUserAvatar', 'pr_engine_auto_detected']) {
+  for (const step of ['sanitizeProfileLibrary(window.userProfile, { purgeStorage: true })', '_loadUserAvatar', 'migrateNarrationEngine(savedEngine)']) {
     assert.ok(body.includes(step), `${step} must still run as part of the profile read`);
   }
 });
 
-// The voice-engine block inside loadLocalData had never run, so restoring the
-// boot hydration meant its conditions had to be re-checked rather than trusted.
-// One of them was unsafe.
-test('the voice-engine default fills a gap and never overrides a choice', async () => {
+test('profile hydration keeps explicit choices and migrates retired narration safely', async () => {
   const source = await read('public/assets/js/library_manager.js');
-  const block = source.slice(
-    source.indexOf('// ── Voice-engine default'),
-    source.indexOf("localStorage.setItem('pr_engine_auto_detected'"),
-  );
-  assert.ok(block.length > 200, 'the voice-engine default block must be locatable');
+  const block = source.slice(source.indexOf('    const savedEngine ='), source.indexOf('    // ── Settings UI & display'));
+  const { migrateNarrationEngine, NARRATION_ENGINE_OVERRIDE_KEY } = await import('../public/assets/js/pocket_backend_policy.js');
+  const hydrate = new Function('window', 'localStorage', 'saveLocalData', 'migrateNarrationEngine', 'NARRATION_ENGINE_OVERRIDE_KEY', block);
+  const run = (savedEngine, override) => {
+    const window = { userProfile: { settings: { voiceEngine: savedEngine }, library: [{ progressChapter: 3, progressParagraph: 12, isCached: true, audioCached: true }] } };
+    let saves = 0;
+    const storage = new Map([[NARRATION_ENGINE_OVERRIDE_KEY, override]]);
+    hydrate(window, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, () => saves++, migrateNarrationEngine, NARRATION_ENGINE_OVERRIDE_KEY);
+    return { profile: window.userProfile, override: storage.get(NARRATION_ENGINE_OVERRIDE_KEY), saves };
+  };
 
-  // It used to also re-run when `!_manuallySet && _autoVersion !== ...`, which
-  // overwrote a stored 'webspeech' with 'pocket'. _engineManuallySet cannot
-  // carry that weight: it is stripped from the sync payload while voiceEngine
-  // itself syncs, so a reader who picks Device voice on their phone arrives on
-  // their tablet with 'webspeech' and no flag. Verified in a browser that this
-  // exact shape used to flip to neural and persist it.
-  // Comments stripped: the explanation NAMES the removed clause, and an
-  // explanation must not read as the clause still being there.
-  const code = block.replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(code, /_manuallySet/,
-    'a flag that does not survive sync must not gate whether a choice is honoured');
-  assert.doesNotMatch(code, /_autoVersion/,
-    're-running detection could only ever overwrite a deliberate webspeech');
-  assert.match(block, /const _needsDetect = !_savedEngine \|\| !\['pocket', 'webspeech'\]\.includes\(_savedEngine\);/,
-    'the default may only fill a missing or invalid value');
-
+  assert.equal(run('webspeech').profile.settings.voiceEngine, 'webspeech');
+  assert.equal(run('webspeech').saves, 0);
+  assert.equal(run(undefined).profile.settings.voiceEngine, 'pocket');
+  const migrated = run('pocket', 'kokoro');
+  assert.equal(migrated.profile.settings.voiceEngine, 'webspeech');
+  assert.equal(migrated.override, 'webspeech');
+  assert.deepEqual(migrated.profile.library[0], { progressChapter: 3, progressParagraph: 12, isCached: false, audioCached: false });
+  assert.equal(migrated.saves, 1);
 });

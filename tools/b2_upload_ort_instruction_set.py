@@ -18,9 +18,6 @@ from botocore.client import Config
 ENG = Path(os.environ.get("POCKET_READER_ROOT") or Path(__file__).resolve().parent.parent)
 FILES = [
     "public/assets/js/pocket_worker.js",
-    # kokoro_worker.js is half the browser narration path and was missing from
-    # this list, so a snapshot taken after Kokoro landed captured only Pocket.
-    "public/assets/js/kokoro_worker.js",
     "public/assets/js/audio_core.js",
     "public/assets/js/buffer_manager.js",
     "public/assets/js/pocket_backend_policy.js",

@@ -12,9 +12,11 @@ import { connectStores } from './lib/stores/wire';
 import { applyDeepLink } from './lib/devlinks';
 import DeviceGate from './lib/components/DeviceGate.svelte';
 import { keepStorage, watchInstall } from './lib/install';
-import { takeReopenRequest, watchForAppUpdate } from './lib/appUpdate';
+import { FORCED_RELEASE_PARAM, takeReopenRequest, watchForAppUpdate } from './lib/appUpdate';
+import { ui } from './lib/stores/ui';
 import { isActive, player } from './lib/stores/player';
 import { attempt } from './lib/actions';
+import { watchSupportEvents } from './lib/supportReport';
 
 declare global {
   interface Window {
@@ -66,7 +68,9 @@ const bridge =
 setBridge(bridge);
 // Published so browser smoke tests and diagnostics can drive the same bridge.
 window.__pocketCoreBridge = bridge;
+watchSupportEvents(bridge);
 
+const support = await bridge.deviceSupport().catch(() => null);
 await connectStores(bridge).catch(startFailed);
 
 // Phone or desktop layout, settled before the first paint so the app never
@@ -82,7 +86,18 @@ initLayout({
 await applyDeepLink(location.hash, params);
 
 if (import.meta.env.PROD && !useMock) {
-  const reopen = takeReopenRequest();
+  let reopen = takeReopenRequest();
+  if (params.has(FORCED_RELEASE_PARAM)) {
+    const clean = new URL(location.href);
+    clean.searchParams.delete(FORCED_RELEASE_PARAM);
+    history.replaceState(history.state, '', clean.href);
+    if (!reopen && !bridge.getCurrentStory() && get(ui).tab === 'player') {
+      const entries = await bridge.library.list().catch(() => []);
+      const last = entries.filter((entry) => entry.lastOpenedAt)
+        .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))[0];
+      if (last) reopen = { key: last.story.key, title: last.story.title, position: last.position };
+    }
+  }
   if (reopen && !bridge.getPendingStory()) {
     await attempt(() => bridge.loadStory({ kind: 'key', key: reopen.key }, {
       title: reopen.title, position: reopen.position, autoplay: false,
@@ -97,8 +112,6 @@ if (!useMock) void keepStorage();
 
 // The start screen from index.html is plain markup inside #app; mount() appends.
 const target = document.getElementById('app')!;
-// A phone below the floor gets a page that says so and nothing else.
-const support = await bridge.deviceSupport().catch(() => null);
 if (support && support.status !== 'supported') {
   target.replaceChildren();
   await new Promise<void>((resolve) => {

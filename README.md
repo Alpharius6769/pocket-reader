@@ -11,7 +11,7 @@ Five tabs: **Home**, **Library**, **Player**, **Discover**, and **Settings**.
 - **Home** resumes the current story at its saved chapter and paragraph.
 - **Library** holds saved stories with favourites, ratings, bookmarks, and per-story new-chapter alerts.
 - **Player** has a listening view and a reading view, chapters, bookmarks, a voice picker, playback speed, and a sleep timer. Play unlocks once the next ten paragraphs are rendered, so narration does not start and then stall.
-- **Discover** has three sources: AO3 search with filters, the Anthronomicon catalog, and file import (EPUB, PDF, DOCX, TXT, HTML).
+- **Discover** opens to the Anthronomicon catalog and also offers AO3 search with filters and file import (EPUB, PDF, DOCX, TXT, HTML).
 - **Settings** covers narration, pronunciation rules, appearance, the Virtue companion, notifications, storage, and backup and restore to a local `.prbackup` file.
 
 Removed in v2: Away mode, accounts, sign-in and cloud sync, the Kitten engine, and the in-app curated shelf. `web/src/App.test.ts` fails if Away mode, accounts, or Kitten reappear in the interface.
@@ -23,11 +23,11 @@ Narration runs on the device through ONNX Runtime Web. No speech is synthesised 
 | Engine | Model | Voices |
 | --- | --- | --- |
 | Pocket | Kyutai Pocket TTS (`english_2026-10`), autoregressive, CC BY 4.0 | Alba, Mary, Eve / Charles, George, Paul |
-| Kokoro | Kokoro-82M, one 86 MB session, Apache-2.0 | Heart, Bella, Emma / Michael, Fenrir, Puck |
+| Device Voice | The device’s built-in text-to-speech | System default |
 
 Each engine ships three female and three male voices. Alba is voice-acted by Alba MacKenna; the other five Pocket voices are VCTK corpus speakers republished by Kyutai. Paul is the default Pocket voice. Noah has no `english_2026-10` embedding, so a stored setting naming Noah migrates to Paul; other retired voice ids migrate to a live voice of the same gender.
 
-The engine is chosen per device by a measured memory-headroom probe and can be changed in Settings. The interface offers Pocket and Kokoro. The cores keep the device's own speech voice as the bottom rung, so a phone that cannot safely build a Kokoro session steps down to it instead of crashing the tab.
+Choose Pocket or Device Voice in Settings. The automatic selection uses Device Voice if the browser reports roughly 4 GB of RAM or less. Phones below Pocket’s hardware requirements can open the app with Device Voice when their browser provides it. Pocket falls back to Device Voice for the session if its model cannot start. Device Voice reads story text as you listen and requires no Pocket model. Offline audio saving uses Pocket and stops when the app leaves the foreground. You can continue saving from the Library when you return.
 
 Starting narration reloads the app with `?tts_fast=1`. The service worker serves that session with cross-origin isolation headers, which enables SharedArrayBuffer and threaded WebAssembly.
 
@@ -173,6 +173,10 @@ Optional scraping/model routing:
 - `backend/tools/build_voice_zero_pack.py` built the Voice-Zero emotional voice pack, which is retired from the shipped catalog. Kept for the conversion pipeline it documents; it is not part of the current build.
 - `backend/tools/convert_pocket_voice.py` converts local voice samples into Pocket TTS `.safetensors` conditioning files. It is not runtime app code. Optional dependencies are documented in the script header.
 
+### Support reports
+
+Open **Settings → Diagnostics & support** to create and review a report, then share, copy, or download the JSON. Enable **Record troubleshooting events** before reproducing an issue to include an on-device event history. Log messages are a separate optional inclusion. The report can include technical details about the app and browser, playback, model loading, network timings, and storage.
+
 ### Operational Notes
 
 - Curated-library responses are sanitized server-side before listing, fetching, or downloading bundled PDFs.
@@ -207,7 +211,6 @@ This repository contains several categories of work under different terms:
 - **The Virtue character**, her artwork, dialogue, and lore, and the Pocket Reader branding are proprietary creative works owned by Chris (Alpharius67 / Fluffarius), all rights reserved. See `CHARACTER_LICENSE.md`.
 - **Third-party components** keep their own licenses. The ones that carry obligations in what is distributed:
   - Pocket TTS model and voices: `kyutai/pocket-tts`, CC BY 4.0, with five of the six voices drawn from the VCTK corpus (CC BY 4.0). The ONNX, INT8, and FP16 builds served to the app are modified exports; attribution and the list of changes are in `ATTRIBUTIONS.md`.
-  - Kokoro-82M: Apache-2.0.
   - ONNX Runtime Web: MIT.
   - Svelte: MIT. Lucide icons: ISC.
   - Literata font: SIL Open Font License 1.1, with its license text shipped beside the font files.

@@ -171,9 +171,9 @@
   </div>
 
   <div class="tools">
-    <button class="tool voice" type="button" onclick={() => openSheet({ kind: 'voice' })} aria-label="Voice and speed: {voice?.name}, {speedLabel($player.speed)}">
+    <button class="tool voice" type="button" onclick={() => openSheet({ kind: 'voice' })} aria-label="Voice and speed: {voice?.name ?? 'Device Voice'}, {speedLabel($player.speed)}">
       <AudioLines size={18} />
-      <span>{voice?.name ?? 'Voice'} · {speedLabel($player.speed)}</span>
+      <span>{voice?.name ?? 'Device Voice'} · {speedLabel($player.speed)}</span>
     </button>
     <button
       class="tool icon"

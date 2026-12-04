@@ -26,7 +26,7 @@
  *   togglePlay       -> audio_core.js togglePlayState()
  *   seekToParagraph  -> audio_core.js seekToParagraph(c, p)
  *   skip*            -> audio_core.js skipParagraph(offset) / skipChapter(offset)
- *   setEngine        -> audio_core.js switchReaderVoiceEngine('pocket'|'kokoro')
+ *   setEngine        -> audio_core.js switchReaderVoiceEngine('pocket'|'webspeech')
  *   setVoice         -> audio_core.js onVoiceSelectionChange(voiceId)
  *   library.*        -> library_manager.js addToLibrary/removeStory/toggleFavorite/rateStory
  *   saveBookmark     -> audio_core.js saveBookmark() (entry.bookmarks[] {c,p,t,ts})
@@ -40,11 +40,10 @@
 
 /* ------------------------------------------------------------------ ids */
 
-export type EngineId = 'pocket' | 'kokoro';
+export type EngineId = 'pocket' | 'webspeech';
 /** `noah` was retired in the english_2026-10 migration and aliases to `paul` in engine_utils.js. */
 export type PocketVoiceId = 'alba' | 'mary' | 'eve' | 'charles' | 'george' | 'paul';
-export type KokoroVoiceId = 'af_heart' | 'af_bella' | 'bf_emma' | 'am_michael' | 'am_fenrir' | 'am_puck';
-export type VoiceId = PocketVoiceId | KokoroVoiceId;
+export type VoiceId = PocketVoiceId;
 /** Stable library key (library_manager getStoryStableKey). */
 export type StoryKey = string;
 
@@ -182,7 +181,7 @@ export interface PlaybackSnapshot {
   chapterCount: number;
   speed: number;
   engine: EngineId;
-  voice: VoiceId;
+  voice: VoiceId | null;
   sleep: SleepTimer;
 }
 
@@ -244,7 +243,7 @@ export interface PronunciationRule {
 
 export interface Settings {
   engine: EngineId;
-  voice: { pocket: PocketVoiceId; kokoro: KokoroVoiceId };
+  voice: { pocket: PocketVoiceId; webspeech: null };
   speed: number;
   /** `expressiveProsody` + emotion mode in the cores. */
   expressive: boolean;
@@ -583,13 +582,6 @@ export const VOICES: readonly Voice[] = [
   { id: 'charles', engine: 'pocket', name: 'Charles', gender: 'male', accent: 'English', character: 'Measured English read' },
   { id: 'george', engine: 'pocket', name: 'George', gender: 'male', accent: 'American', character: 'Warmer New England read' },
   { id: 'paul', engine: 'pocket', name: 'Paul', gender: 'male', accent: 'English', character: 'Ready-made studio reference' },
-  // Kokoro: labels from pocket_backend_policy.js KOKORO_VOICES.
-  { id: 'af_heart', engine: 'kokoro', name: 'Heart', gender: 'female', accent: 'American', character: 'Warm' },
-  { id: 'af_bella', engine: 'kokoro', name: 'Bella', gender: 'female', accent: 'American', character: 'Expressive' },
-  { id: 'bf_emma', engine: 'kokoro', name: 'Emma', gender: 'female', accent: 'English', character: 'Measured' },
-  { id: 'am_michael', engine: 'kokoro', name: 'Michael', gender: 'male', accent: 'American', character: 'Steady' },
-  { id: 'am_fenrir', engine: 'kokoro', name: 'Fenrir', gender: 'male', accent: 'American', character: 'Deep' },
-  { id: 'am_puck', engine: 'kokoro', name: 'Puck', gender: 'male', accent: 'American', character: 'Bright' },
 ];
 
 export const ENGINES: Record<EngineId, { name: string; blurb: string; desktopBlurb: string }> = {
@@ -598,10 +590,10 @@ export const ENGINES: Record<EngineId, { name: string; blurb: string; desktopBlu
     blurb: 'Most natural, with emotion. Best on recent iPhone Pro models.',
     desktopBlurb: 'Most natural, with emotion. The better choice on most computers.',
   },
-  kokoro: {
-    name: 'Kokoro',
-    blurb: 'Lighter and quicker to start. Good on any recent phone.',
-    desktopBlurb: 'A smaller voice model. Lighter on memory, usually slower than Pocket on a computer.',
+  webspeech: {
+    name: 'Device Voice',
+    blurb: 'Uses your device’s built-in narration. Starts without a model download.',
+    desktopBlurb: 'Uses your device’s built-in narration. Starts without a model download.',
   },
 };
 

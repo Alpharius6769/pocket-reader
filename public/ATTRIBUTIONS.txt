@@ -64,22 +64,6 @@ Last reviewed: 2026-11-26.
   tree. Attribution obligations travel with the bucket assets, so keep this
   entry in sync with what is actually served.
 
-### Kokoro-82M (narration engine)
-
-- Upstream: hexgrad/Kokoro-82M, ONNX build `onnx-community/Kokoro-82M-v1.0-ONNX`
-- License: Apache-2.0
-- Source: https://huggingface.co/hexgrad/Kokoro-82M
-- ONNX build: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
-- DOI: 10.57967/hf/4329
-- Architecture: StyleTTS2, finetuned from `yl4579/StyleTTS2-LJSpeech`.
-- Used as: the lighter of the two neural narration engines, run in-browser
-  through ONNX Runtime Web.
-  One 86 MB session, non-autoregressive.
-- Shipped voices: `af_heart`, `af_bella`, `bf_emma`, `am_michael`, `am_fenrir`,
-  `am_puck`. Voice style tables ship as `.bin` files alongside the model.
-- Distribution note: the model and voice tables are served through the
-  Cloudflare Worker from Backblaze B2 rather than stored in this source tree.
-
 ### Voice-Zero Emotional Pack
 
 - Upstream: OwenTyme/voice-zero

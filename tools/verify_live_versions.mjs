@@ -98,13 +98,11 @@ if (originless.headers.get('access-control-allow-origin') === 'null') {
 notes.push('worker: origin gates and the null-grant fix verified live');
 
 // ── 4. Every shipped voice, per engine ──────────────────────────────────────
-const policy = await readFile('public/assets/js/pocket_backend_policy.js', 'utf8');
 const engineUtils = await readFile('public/assets/js/engine_utils.js', 'utf8');
 const idsIn = (source, from, to) => {
   const block = source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
   return [...block.matchAll(/id: '([a-z0-9_-]+)'/g)].map((m) => m[1]);
 };
-const kokoro = idsIn(policy, 'export const KOKORO_VOICES', ']);');
 // From `voices: [`, not from the pack object: POCKET_VOICE_PACK carries its own
 // `id` (the pack name, e.g. kyutai-curated-v1), which is not a voice and has no
 // asset behind it.
@@ -112,17 +110,13 @@ const pocket = idsIn(engineUtils, '  voices: [', 'window.POCKET_RETIRED_VOICES')
 
 const voiceUrls = [
   ...pocket.map((v) => [`pocket/${v}`, `${WORKER}/models/voices/v3/${v}_neutral.safetensors?rev=r1`]),
-  ...kokoro.map((v) => [`kokoro/${v}`, `${WORKER}/models/kokoro/v1.0/voices/${v}.bin`]),
 ];
 await Promise.all(voiceUrls.map(async ([label, url]) => {
   const response = await fetch(url, { method: 'HEAD', headers: { Origin: WEB_ORIGIN } });
   if (!response.ok) problems.push(`voice asset missing: ${label} (${response.status})`);
 }));
-// Two neural engines: Kitten was retired, so there is no third catalog to check.
-notes.push(`voices: ${pocket.length} pocket + ${kokoro.length} kokoro checked`);
-if (pocket.length !== 6 || kokoro.length !== 6) {
-  problems.push(`each engine should ship 6 voices: pocket ${pocket.length}, kokoro ${kokoro.length}`);
-}
+notes.push(`voices: ${pocket.length} Pocket voices checked`);
+if (pocket.length !== 6) problems.push(`expected 6 Pocket voices, found ${pocket.length}`);
 
 // ── 5. The backend, on its own pipeline again ───────────────────────────────
 const health = await get(`${WORKER}/api/health`, { headers: { Origin: WEB_ORIGIN } });

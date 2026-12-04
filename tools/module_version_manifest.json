@@ -1,15 +1,15 @@
 {
   "api_core.js": {
-    "version": "search-v53",
-    "sha256": "1f602ca7a2f499ee"
+    "version": "search-v57",
+    "sha256": "d512b9693ee6abfa"
   },
   "audio_core.js": {
-    "version": "audio-v283",
-    "sha256": "7ca554db02d9362a"
+    "version": "audio-v294",
+    "sha256": "c89b4370c406730d"
   },
   "buffer_manager.js": {
-    "version": "buffer-v154",
-    "sha256": "cfe21743433b66c1"
+    "version": "buffer-v163",
+    "sha256": "9f6d7f2559c6d476"
   },
   "core_events.js": {
     "version": "core-events-v11",
@@ -28,16 +28,16 @@
     "sha256": "9a472c85c88162fa"
   },
   "device_setup.js": {
-    "version": "device-setup-v62",
-    "sha256": "e71663da6ba69740"
+    "version": "device-setup-v71",
+    "sha256": "188492a09ba656bd"
   },
   "diagnostics.js": {
     "version": "diag-v9",
     "sha256": "99b48eec0d1ae3de"
   },
   "engine_utils.js": {
-    "version": "sw-405",
-    "sha256": "1c79159c755dc5d7"
+    "version": "sw-412",
+    "sha256": "ee10608865f25e9d"
   },
   "hmofa_catalog_core.js": {
     "version": "hmofa-core-v4",
@@ -55,41 +55,37 @@
     "version": "hmofa-prefs-v6",
     "sha256": "7b01cbdb5dc6f234"
   },
-  "kokoro_worker.js": {
-    "version": "kokoro-v62",
-    "sha256": "f5e044b0a6c91f87"
-  },
   "library_core.js": {
-    "version": "library-core-v8",
-    "sha256": "1de533a23a0c3456"
+    "version": "library-core-v16",
+    "sha256": "7fabdfe9fc963daa"
   },
   "library_manager.js": {
-    "version": "library-v124",
-    "sha256": "f41880d62bb83e25"
+    "version": "library-v135",
+    "sha256": "26663ad12177a45b"
   },
   "memory_headroom_worker.js": {
     "version": "memory-probe-v1",
     "sha256": "c47615a99828dd2e"
   },
   "motion_lite.js": {
-    "version": "sw-405",
+    "version": "sw-412",
     "sha256": "e2f5de2ef85912f1"
   },
   "narration_runtime_loader.js": {
-    "version": "narration-loader-v171",
-    "sha256": "3250293c795f4b6d"
+    "version": "narration-loader-v179",
+    "sha256": "ea68fc1f05f65a85"
   },
   "native_app_key.js": {
     "version": "native-key-v1",
     "sha256": "f5f6c2d8666d18c0"
   },
   "ort_memory_probe_worker.js": {
-    "version": "sw-405",
+    "version": "sw-412",
     "sha256": "73b4f0dec5687477"
   },
   "pocket_backend_policy.js": {
-    "version": "backend-v70",
-    "sha256": "a9d9bd920c3d1a74"
+    "version": "backend-v82",
+    "sha256": "fa0a74ebf925572c"
   },
   "pocket_pcm_worklet.js": {
     "version": "pcm-v2",
@@ -100,23 +96,23 @@
     "sha256": "de97d3e9203f9445"
   },
   "pocket_worker.js": {
-    "version": "pocket-worker-v149",
-    "sha256": "d093f7898ba27746"
+    "version": "pocket-worker-v157",
+    "sha256": "c9f85f6e3cac00dd"
   },
   "safe_storage.js": {
     "version": "safe-storage-v1",
     "sha256": "a969697ffb428a6d"
   },
   "storage_core.js": {
-    "version": "storage-v63",
-    "sha256": "4c7be52a7b6354ed"
+    "version": "storage-v71",
+    "sha256": "c77c9cab2e357b41"
   },
   "tts_pronunciation_core.js": {
     "version": "pron-v39",
     "sha256": "c13cba99b640b8f7"
   },
   "sw.js": {
-    "version": "sw-405",
-    "sha256": "3b64b4b91fa24305"
+    "version": "sw-412",
+    "sha256": "4959d5d3de09a735"
   }
 }

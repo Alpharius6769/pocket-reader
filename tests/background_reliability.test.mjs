@@ -13,37 +13,20 @@ test('audio_core.js plays silent audio keep-alive during active narration', asyn
   assert.match(audio, /if \(audio && audio\.paused\) \{\s*audio\.play\(\)\.catch\(\(\) => \{\}\);/);
 });
 
-test('stopBgKeepAlive respects active background caching before pausing keep-alive', async () => {
+test('stopBgKeepAlive stops the loops once Pocket playback stops', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /const isCachingActive = Boolean\(window\.BufferManager\?\.isActive && !window\.BufferManager\?\.paused\);/);
-  assert.match(audio, /if \(_bgKeepAlive && !_bgKeepAlive\.paused && !window\.isPlaying && !isCachingActive\)/);
+  assert.match(audio, /function stopBgKeepAlive\(\) \{\s*if \(!window\.isPlaying \|\| !_isNeuralEngine/);
 });
-
 test('_preferDirectMobileMediaPlayback returns true for OS background entitlement', async () => {
   const audio = await read('public/assets/js/audio_core.js');
   assert.match(audio, /function _preferDirectMobileMediaPlayback\(\)[\s\S]*?return true;/);
 });
 
-test('visibilitychange in audio_core.js triggers keep-alive on hidden state', async () => {
+test('a locked silent session has a bounded stall watchdog', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /else if \(document\.visibilityState === 'hidden'\)[\s\S]*?if \(window\.isPlaying \|\| isCachingActive\)[\s\S]*?startBgKeepAlive\(\)/);
+  assert.match(audio, /if \(window\.isPlaying\) \{\s*startBgKeepAlive\(\);\s*_watchBackgroundPlayback\(\);/);
+  assert.match(audio, /lastProgressAt >= BACKGROUND_PLAYBACK_STALL_MS\) \{\s*_stopStalledPlayback\(\)/);
 });
-
-test('buffer_manager.js triggers background keep-alive when hidden during active caching', async () => {
-  const buffer = await read('public/assets/js/buffer_manager.js');
-  assert.match(buffer, /document\.addEventListener\('visibilitychange', \(\) => \{\s*const isCachingActive = BufferManager\.isActive && !BufferManager\.paused;/);
-  assert.match(buffer, /else if \(document\.visibilityState === 'hidden'\)[\s\S]*?if \(typeof window\.startBgKeepAlive === 'function'\)/);
-  assert.match(buffer, /if \(typeof document !== 'undefined' && document\.hidden && typeof window\.startBgKeepAlive === 'function'\) \{\s*window\.startBgKeepAlive\(\);/);
-});
-
-test('cache media keep-alive starts from the initiating tap and stops with the job', async () => {
-  const buffer = await read('public/assets/js/buffer_manager.js');
-  const startCaching = buffer.match(/window\.startCaching = async function[\s\S]*?\n};/)?.[0] || '';
-  assert.match(startCaching, /preparePocketMobileMediaSession\?\.\(\)/);
-  assert.ok(startCaching.indexOf('preparePocketMobileMediaSession?.()') < startCaching.indexOf('await _ensureCachingStory'));
-  assert.match(buffer, /stopBgKeepAlive\?\.\(\)/);
-});
-
 test('window._resetPocketEngineForBackend is reachable from buffer_manager.js', async () => {
   // buffer_manager's caching circuit breaker (2+ consecutive errors) recovers by
   // calling window._resetPocketEngineForBackend() — it runs in a different module
@@ -57,34 +40,13 @@ test('window._resetPocketEngineForBackend is reachable from buffer_manager.js', 
   assert.match(buffer, /typeof window\._resetPocketEngineForBackend === 'function'/);
 });
 
-test('TTS worker generation timeout is patient while backgrounded, fast while foregrounded', async () => {
-  // A fixed 60s timeout (regardless of tab visibility) rejects real, still-
-  // progressing synthesis once the OS deprioritizes a backgrounded/locked tab —
-  // and the reject path resets the ENTIRE Pocket engine, which was killing
-  // background playback and caching mid-session. The budget must be re-read
-  // live (document.hidden) on every poll, not fixed at call start, so a session
-  // that backgrounds mid-generation still gets the patient budget.
-  // Foreground synthesis also adaptively scales for longer paragraphs on mobile
-  // WASM so long multi-sentence paragraphs are not prematurely killed.
+test('locked synthesis has a shorter cancellation deadline', async () => {
   const audio = await read('public/assets/js/audio_core.js');
   assert.match(audio, /const FOREGROUND_TIMEOUT_MS = 60000;/);
-  assert.match(audio, /const BACKGROUND_TIMEOUT_MS = 600000;/);
-  assert.match(audio, /const currentTimeoutMs = \(\) => \(typeof document !== 'undefined' && document\.hidden\)\s*\n\s*\? BACKGROUND_TIMEOUT_MS : adaptiveForegroundMs;/);
-  // The deadline check must call currentTimeoutMs() live inside the poll tick,
-  // not capture a fixed value once before the wait begins.
-  //
-  // Since 2026-09-10 the check reads budgetMs(), which adds one rule on top: a
-  // job that has not STARTED only times out as a dead worker. It still calls
-  // currentTimeoutMs() on every tick, so backgrounding mid-render still gets
-  // the patient budget.
-  const end = audio.indexOf('timerObj = setTimeout(check, Math.min(POLL_MS, budgetMs()));');
-  assert.ok(end > 0, 'the poll loop must be findable');
-  const checkFn = audio.slice(audio.indexOf('const check = () => {'), end);
-  assert.match(checkFn, /const timeoutMs = budgetMs\(\);/);
-  assert.match(checkFn, /cancel_generation/);
-  assert.match(audio, /const budgetMs = \(\) => \(started\s*\n\s*\? currentTimeoutMs\(\)/);
+  assert.match(audio, /const BACKGROUND_TIMEOUT_MS = 25000;/);
+  assert.match(audio, /const timeoutMs = budgetMs\(\);[\s\S]*?cancel_generation/);
+  assert.match(audio, /document\.hidden \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS/);
 });
-
 test('local-file-path intercept in loadStory does not swallow the app\'s own internal reference URLs', async () => {
   // loadStory's "user pasted a local filesystem path" heuristic used a bare
   // leading-"/" regex alternative that ALSO matched this app's own internal

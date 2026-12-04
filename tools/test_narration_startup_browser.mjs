@@ -49,7 +49,7 @@ await page.route('https://pocket.test/**', async (route) => {
           };
         </script>
         <button id="play" onclick="window.invokeNarrationTap()">Play</button>
-        <script type="module" src="/narration_runtime_loader.js?v=narration-loader-v171"></script>`,
+        <script type="module" src="/narration_runtime_loader.js?v=narration-loader-v179"></script>`,
     });
   } else if (url.pathname.endsWith('/narration_runtime_loader.js')) {
     await route.fulfill({ contentType: 'text/javascript', body: loaderSource });
@@ -112,7 +112,9 @@ const ordering = await page.evaluate((source) => {
     return true;
   };
   const harness = new Function(`
+    let _autoStartWhenReady = false;
     const _resolveActiveEngine = () => 'pocket';
+    const _isNeuralEngine = (engine) => engine === 'pocket';
     const preparePocketMobileMediaSession = () => window.__events.push('media');
     const _updatePlayButton = () => window.__events.push('button');
     const startBgKeepAlive = () => window.__events.push('keepalive');

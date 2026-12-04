@@ -60,7 +60,7 @@
     <div class="page" in:pushIn>
       {#if page === 'root' && $settings}
         <Group title="Narration">
-          <Row icon={AudioLines} tint="var(--accent)" label="Voice & speed" value="{voice?.name} · {speedLabel($player.speed)}" sub={$player.engineState.deviceVoice ? "This device's own voice" : `${ENGINES[$player.engine].name} engine`} onclick={() => pushSettings('voice')} />
+          <Row icon={AudioLines} tint="var(--accent)" label="Voice & speed" value="{voice?.name ?? ENGINES[$player.engine].name} · {speedLabel($player.speed)}" sub={$player.engineState.deviceVoice ? "This device's own voice" : `${ENGINES[$player.engine].name} engine`} onclick={() => pushSettings('voice')} />
           <Row icon={Sparkles} tint="#8a5cc2" label="Expressive narration" sub="Voice reacts to the scene">
             {#snippet trailing()}<Toggle label="Expressive narration" checked={$settings!.expressive} onchange={(v) => updateSettings({ expressive: v })} />{/snippet}
           </Row>
@@ -158,6 +158,7 @@
         </Group>
 
         <Group>
+          <Row icon={Info} tint="#5d6b75" label="Diagnostics & support" onclick={() => pushSettings('diagnostics')} />
           <Row icon={Info} tint="#5d6b75" label="About Pocket Reader" onclick={() => pushSettings('about')} />
         </Group>
       {:else if page === 'voice'}

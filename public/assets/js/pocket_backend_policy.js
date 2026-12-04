@@ -1127,6 +1127,38 @@ function medianOf(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+export function createNarrationWorkBudget({ now = () => performance.now(), workMs = 30000, restMs = 15000 } = {}) {
+  let active = 0;
+  let startedAt = 0;
+  let idleAt = -Infinity;
+  let usedMs = 0;
+  let restUntil = 0;
+  return {
+    delay() {
+      const time = now();
+      if (active ? usedMs + time - startedAt >= workMs : time < restUntil) {
+        return active ? restMs : restUntil - time;
+      }
+      return 0;
+    },
+    start() {
+      if (active++ === 0) {
+        startedAt = now();
+        if (startedAt - idleAt >= restMs || (restUntil && startedAt >= restUntil)) {
+          usedMs = 0;
+          restUntil = 0;
+        }
+      }
+      return () => {
+        if (--active > 0) return;
+        idleAt = now();
+        usedMs += idleAt - startedAt;
+        if (usedMs >= workMs) restUntil = idleAt + restMs;
+      };
+    },
+  };
+}
+
 export function evaluateCpuThermalRest(history = [], options = {}) {
   const baselineSamples = Math.max(2, Number(options.baselineSamples || POCKET_THERMAL_BASELINE_SAMPLES));
   const recentSamples = Math.max(1, Number(options.recentSamples || POCKET_THERMAL_RECENT_SAMPLES));
@@ -1223,112 +1255,25 @@ export function selectCalibratedBackend(wasm, webgpu, options = {}) {
 }
 
 // ── Narration engine selection ───────────────────────────────────────────────
-// Kokoro-82M is the fallback engine for devices that cannot sustain Pocket TTS.
-//
-// The requested rule was "4 GB RAM or less, or below an iPhone 15 Pro". Neither
-// is readable on Safari: navigator.deviceMemory is not implemented (a real
-// iPhone 13 diagnostic reports ram "Unavailable"), and the model is not exposed
-// either -- evaluateIphoneWebGpuEligibility falls through to "could not be
-// confirmed" for EVERY iPhone. So the rule is expressed with signals that
-// actually exist: the constrained classification, which is already true for all
-// iOS Safari, plus Android's deviceMemory where Chrome does report it.
-export const KOKORO_ENGINE = 'kokoro';
 export const POCKET_ENGINE = 'pocket';
-// The device's own speech voice. It is the bottom rung, not a neural engine: no
-// worker, no model download, nothing that can run out of memory. A phone that
-// cannot safely build a Kokoro session (4 GB iPhones peak inside Kokoro's
-// 396-421 MB session build) lands here rather than on a tab-killing load.
 export const DEVICE_VOICE_ENGINE = 'webspeech';
-// Ordered lightest-first. Index position IS the tier, so anything that needs to
-// step a device down can do it without a lookup table.
-export const NARRATION_ENGINE_TIERS = Object.freeze([DEVICE_VOICE_ENGINE, KOKORO_ENGINE, POCKET_ENGINE]);
-export const NEURAL_ENGINE_TIERS = Object.freeze([KOKORO_ENGINE, POCKET_ENGINE]);
+export const NARRATION_ENGINE_TIERS = Object.freeze([DEVICE_VOICE_ENGINE, POCKET_ENGINE]);
+
 export function isNeuralEngine(engine) {
-  return NEURAL_ENGINE_TIERS.includes(engine);
+  return engine === POCKET_ENGINE;
 }
+
 export const NARRATION_ENGINE_OVERRIDE_KEY = 'pr_narration_engine_override_v1';
-export const KOKORO_MODEL_REVISION = 'kokoro-82m-v1.0';
 
-// Grades are Kokoro's own published quality table. The male voices top out at
-// C+ while the best female voices reach A/A-, so the asymmetry is real and the
-// order here reflects it rather than pretending otherwise.
-export const KOKORO_VOICES = Object.freeze([
-  { id: 'af_heart',   label: 'Heart — American, warm',      gender: 'female', grade: 'A'  },
-  { id: 'af_bella',   label: 'Bella — American, expressive', gender: 'female', grade: 'A-' },
-  { id: 'bf_emma',    label: 'Emma — British, measured',     gender: 'female', grade: 'B-' },
-  { id: 'am_michael', label: 'Michael — American, steady',   gender: 'male',   grade: 'C+' },
-  { id: 'am_fenrir',  label: 'Fenrir — American, deep',      gender: 'male',   grade: 'C+' },
-  { id: 'am_puck',    label: 'Puck — American, bright',      gender: 'male',   grade: 'C+' },
-]);
-export const KOKORO_DEFAULT_VOICE = 'af_heart';
-
-// Kitten was retired in the v2 rebuild. A profile still naming it (as a stored
-// override or an engine choice) must not reach a worker that no longer exists:
-// readNarrationEngineOverride drops it because it is no longer a tier, and this
-// alias lets any caller holding the old string ask for the right rung.
-export const RETIRED_ENGINE_ALIASES = Object.freeze({ kitten: KOKORO_ENGINE });
-
-// The single place that answers "which voices may this engine use". Every
-// selector, default and validation path goes through here, so a voice id cannot
-// leak across engines: Kokoro ships a (510, 256) style table indexed by token
-// count, and Pocket's are a different asset family again. Handing one to the
-// wrong worker is what previously resolved an unknown id to a Pocket voice pack
-// and hung for 60 s.
-export function voicesForEngine(engine) {
-  if (engine === KOKORO_ENGINE) return KOKORO_VOICES;
-  return [];   // Pocket manages its own voice packs elsewhere.
-}
-
-export function defaultVoiceForEngine(engine) {
-  if (engine === KOKORO_ENGINE) return KOKORO_DEFAULT_VOICE;
-  return null;
-}
-
-export function isVoiceValidForEngine(engine, voiceId) {
-  const allowed = voicesForEngine(engine);
-  if (!allowed.length) return true;   // Pocket validates its own.
-  const id = String(voiceId || '').toLowerCase().trim();
-  return allowed.some((voice) => voice.id === id);
-}
-
-// The gender a voice id is known to have, in ANY engine's catalog, or null.
-// Used only to make a cross-engine substitution less jarring; nothing branches
-// on it otherwise.
-export function voiceGender(voiceId) {
-  const id = String(voiceId || '').toLowerCase().trim();
-  if (!id) return null;
-  const pocket = (globalThis.POCKET_VOICE_PACK?.voices || []).find((voice) => voice.id === id);
-  if (pocket?.gender) return pocket.gender;
-  const styled = KOKORO_VOICES.find((voice) => voice.id === id);
-  return styled?.gender || null;
-}
-
-// Returns a voice that is definitely valid for the engine: the current one when
-// it belongs, otherwise a same-gender voice, otherwise that engine's default.
-export function coerceVoiceForEngine(engine, voiceId) {
-  if (isVoiceValidForEngine(engine, voiceId)) return voiceId;
-  // Falling across engines -- a tier stepped down, or a stale queue was
-  // re-pointed. The engine default is a coin flip on gender, and landing a
-  // reader who deliberately chose a male narrator on a female one reads as the
-  // app ignoring them. Keep the gender when the catalogue knows it; the choice
-  // within a gender is still arbitrary, but it is no longer contradictory.
-  const wanted = voiceGender(voiceId);
-  if (wanted) {
-    const match = voicesForEngine(engine).find((voice) => voice.gender === wanted);
-    if (match) return match.id;
-  }
-  return defaultVoiceForEngine(engine);
-}
-
-export function isKokoroVoice(voiceId) {
-  const id = String(voiceId || '').toLowerCase().trim();
-  return KOKORO_VOICES.some((voice) => voice.id === id);
+export function migrateNarrationEngine(engine) {
+  if (engine === 'kokoro' || engine === 'kitten') return DEVICE_VOICE_ENGINE;
+  return NARRATION_ENGINE_TIERS.includes(engine) ? engine : null;
 }
 
 export function readNarrationEngineOverride(storage = globalThis.localStorage) {
   try {
     const value = storage?.getItem(NARRATION_ENGINE_OVERRIDE_KEY);
-    return NARRATION_ENGINE_TIERS.includes(value) ? value : null;
+    return migrateNarrationEngine(value);
   } catch (_) {
     return null;
   }
@@ -1347,19 +1292,8 @@ export function writeNarrationEngineOverride(storage = globalThis.localStorage, 
   }
 }
 
-// An explicit choice always wins, in BOTH directions: a reader on a constrained
-// device who prefers Pocket's voice quality can have it, and a reader on a
-// capable device can pick Kokoro if they would rather have the lighter engine.
-// Returning the reason keeps the settings panel honest about why.
-// Transient headroom, in MB, that each engine needs to survive its worst
-// moment. The number that matters is NOT steady-state synthesis but the spike
-// while ORT builds its session: measured at 396-421 MB for Kokoro against a
-// 298-310 MB steady state, which is why a device that narrates happily for an
-// hour can still die in the first two seconds. Pocket builds a heavier graph
-// still. The device voice needs nothing from the tab.
 export const ENGINE_HEADROOM_MB = Object.freeze({
   [DEVICE_VOICE_ENGINE]: 0,
-  [KOKORO_ENGINE]: 448,
   [POCKET_ENGINE]: 704,
 });
 
@@ -1394,7 +1328,7 @@ export function readLostPocketLoads(storage = globalThis.localStorage) {
 // device, a page that has been lost over and over while loading it.
 export function classifyPhoneNarrationTier(signals = {}) {
   if (Number(signals.lostPocketLoads) >= POCKET_GIVE_UP_AFTER_LOST_LOADS) {
-    return { engine: KOKORO_ENGINE, confident: true,
+    return { engine: DEVICE_VOICE_ENGINE, confident: true,
       reason: 'Loading the larger voice engine closed the app several times on this device.' };
   }
   return { engine: POCKET_ENGINE, confident: true, reason: '' };
@@ -1413,7 +1347,7 @@ export function selectNarrationEngine(options = {}) {
   // it wrong in one of those two ways.
   const requested = options.ignoreOverride === true
     ? null
-    : (options.override ?? readNarrationEngineOverride(options.storage));
+    : migrateNarrationEngine(options.override ?? readNarrationEngineOverride(options.storage));
   if (NARRATION_ENGINE_TIERS.includes(requested)) {
     return { engine: requested, automatic: false, confident: true, reason: 'Chosen in Settings.' };
   }
@@ -1447,27 +1381,25 @@ export function selectNarrationEngine(options = {}) {
   };
 
   let picked;
-  if (platform !== 'desktop') {
+  if (Number.isFinite(memoryGb) && memoryGb > 0 && memoryGb <= 4) {
+    picked = { engine: DEVICE_VOICE_ENGINE, confident: true,
+      reason: `This browser reports approximately ${memoryGb} GB of device memory.` };
+  } else if (platform !== 'desktop') {
     picked = classifyPhoneNarrationTier(signals);
   } else {
     // Desktop. Plenty of headroom, and deviceMemory is frequently absent there,
     // so absence must not be read as a constrained device.
     if (signals.memoryHeadroomMb > 0) {
-      const resolved = resolveTierByHeadroom([KOKORO_ENGINE, POCKET_ENGINE], signals.memoryHeadroomMb);
+      const resolved = resolveTierByHeadroom([DEVICE_VOICE_ENGINE, POCKET_ENGINE], signals.memoryHeadroomMb);
       picked = { engine: resolved.engine, confident: true,
         reason: `This computer measured ${Math.round(signals.memoryHeadroomMb)} MB of working memory.` };
     } else {
-      picked = (memoryGb > 0 && memoryGb <= 4)
-        ? { engine: KOKORO_ENGINE, confident: true, reason: `This computer reports ${memoryGb} GB of RAM.` }
-        : { engine: POCKET_ENGINE, confident: true, reason: '' };
+      picked = { engine: POCKET_ENGINE, confident: true, reason: '' };
     }
   }
 
-  // Low-memory mode outranks the ladder, but only ever steps DOWN -- it must not
-  // promote a device past what it can hold. It asks for the lighter NEURAL
-  // engine; dropping a reader to the device voice is the failure ladder's job.
   if (options.lowMemoryMode === true || capability.lowMemoryMode === true) {
-    const floor = KOKORO_ENGINE;
+    const floor = DEVICE_VOICE_ENGINE;
     if (NARRATION_ENGINE_TIERS.indexOf(floor) < NARRATION_ENGINE_TIERS.indexOf(picked.engine)) {
       picked = { engine: floor, confident: true, reason: 'Low-memory mode is on.' };
     }

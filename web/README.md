@@ -29,7 +29,7 @@ that behaviour and `bridge.real.test.ts` covers the real bridge.
 
 Voice ids follow the cores: Pocket is `alba, mary, eve, charles, george, paul`
 (`noah` was retired in the english_2026-10 migration and aliases to `paul`),
-Kokoro is `af_heart, af_bella, bf_emma, am_michael, am_fenrir, am_puck`.
+Device Voice uses the device’s built-in speech engine.
 
 ## State
 

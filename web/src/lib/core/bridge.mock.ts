@@ -48,7 +48,7 @@ export interface MockOptions {
 
 const DEFAULT_SETTINGS: Settings = {
   engine: 'pocket',
-  voice: { pocket: 'paul', kokoro: 'af_heart' },
+  voice: { pocket: 'paul', webspeech: null },
   speed: 1,
   expressive: true,
   pronunciations: [
@@ -434,7 +434,9 @@ export class MockBridge implements CoreBridge {
     this.pause();
     this.settings = { ...this.settings, engine };
     this.emit('settings', { ...this.settings });
-    this.engine = { engine, status: 'idle', backend: 'webgpu' };
+    this.engine = engine === 'webspeech'
+      ? { engine, status: 'ready', deviceVoice: true }
+      : { engine, status: 'idle', backend: 'webgpu' };
     this.emit('engine', { ...this.engine });
     await this.warmEngine();
     if (wasPlaying) await this.play();
@@ -462,7 +464,7 @@ export class MockBridge implements CoreBridge {
   }
 
   private async warmEngine() {
-    const total = this.settings.engine === 'pocket' ? 118_000_000 : 86_000_000;
+    const total = this.settings.engine === 'pocket' ? 118_000_000 : 0;
     const stages: EngineState['stage'][] = ['download', 'download', 'download', 'download', 'compile', 'warmup', 'first-paragraph'];
     for (let i = 0; i < stages.length; i++) {
       this.engine = {
@@ -483,6 +485,7 @@ export class MockBridge implements CoreBridge {
   /* --------------------------------------------------------- caching */
 
   async startCaching(key: StoryKey) {
+    if (this.settings.engine === 'webspeech') throw new BridgeError('blocked', 'Switch to Pocket to save offline narration.');
     const entry = this.entry(key);
     if (!entry) throw new BridgeError('not-found', 'Add the story to your library first.');
     if (this.cacheJobs.has(key)) return;
@@ -687,7 +690,7 @@ export class MockBridge implements CoreBridge {
   async getStorageUsage() {
     const audio = this.entries.reduce((n, e) => n + e.cache.done * 180_000, 0);
     return {
-      voiceModelsBytes: this.settings.engine === 'pocket' ? 118_000_000 : 86_000_000,
+      voiceModelsBytes: this.settings.engine === 'pocket' ? 118_000_000 : 0,
       audioCacheBytes: audio,
       storiesBytes: 4_200_000,
       quotaBytes: 2_000_000_000,

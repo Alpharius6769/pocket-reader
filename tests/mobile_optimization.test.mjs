@@ -23,30 +23,6 @@ test('the library grid is bounded and its page tracks the result set', async () 
   assert.match(lib, /_libraryRenderLimit = LIBRARY_PAGE_SIZE;/);
 });
 
-test('the ruled-out Kokoro session tweaks stay reverted, with the measurement kept', async () => {
-  const w = await read('public/assets/js/kokoro_worker.js');
-  const body = w.slice(w.indexOf('async function loadModel'), w.indexOf('async function loadVoice'));
-  // Scan CODE for the options; the block above has to name them to explain
-  // why they are gone, and matching comments would flag the explanation.
-  const code = body.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
-
-  // Dropping the JS-side model reference before the await, and lowering
-  // graphOptimizationLevel, were tried together on a 4 GB emulator and made no
-  // difference: peak 396/400/405 MB before, 373/421 MB after. The run-to-run
-  // spread is wider than the effect. 'basic' forgoes real optimisations, so
-  // shipping it would trade inference quality for nothing.
-  assert.match(code, /graphOptimizationLevel: 'all'/);
-  assert.doesNotMatch(code, /graphOptimizationLevel: 'basic'/);
-  assert.doesNotMatch(code, /modelBytes = null/);
-  assert.doesNotMatch(code, /enableCpuMemArena|enableMemPattern/);
-
-  // The measurement itself must survive the revert — without it the next
-  // person re-derives the same dead end from the same obvious hypothesis.
-  assert.match(body, /MEASURED AND RULED OUT/);
-  assert.match(body, /tests\/android-oom/);
-  assert.match(body, /Peak before: 396, 400, 405 MB\. Peak after: 373, 421 MB\./);
-});
-
 test('the isolation handoff can restore a story the library resolves', async () => {
   const bm = await read('public/assets/js/buffer_manager.js');
   const api = await read('public/assets/js/api_core.js');
@@ -65,54 +41,4 @@ test('the isolation handoff can restore a story the library resolves', async () 
   // Justified only because loadStory really does resolve a bare key itself.
   assert.match(api, /story\.storyKey === url/);
   assert.match(api, /window\.getStoryStableKey\?\.\(story\) === url/);
-});
-
-test('the phonemizer gets a stream async-iterator where the engine lacks one', async () => {
-  const w = await read('public/assets/js/kokoro_worker.js');
-
-  // espeak-ng's data package unpacks with `for await (const c of stream)`, which
-  // only shipped in Safari 17.4 / Chrome 124. Below those it throws from inside
-  // an un-caught IIFE and en_dict never reaches the WASM filesystem.
-  assert.match(w, /function _installStreamAsyncIteratorPolyfill\(\)/);
-
-  // Feature-detected: it must be inert on engines that already have it —
-  // WebKit 26.5 does, so iOS 26 must be untouched.
-  assert.match(w, /if \(typeof ReadableStream\.prototype\[Symbol\.asyncIterator\] === 'function'\) return;/);
-  assert.match(w, /if \(typeof ReadableStream === 'undefined'\) return;/);
-
-  // Early exit must release the reader instead of leaking the lock.
-  assert.match(w, /await reader\.cancel\(\)/);
-
-  // The package unpacks during module evaluation, so patching after the import
-  // would be too late to matter.
-  const load = w.slice(w.indexOf('async function loadPhonemizer'), w.indexOf('async function loadVocab'));
-  const installAt = load.indexOf('_installStreamAsyncIteratorPolyfill();');
-  const importAt = load.indexOf('importPinned(PHONEMIZER_URL');
-  assert.ok(installAt !== -1 && importAt !== -1 && installAt < importAt,
-    'the polyfill must be installed before the phonemizer import');
-});
-
-test('the measured-worse model swap stays reverted, with the numbers kept', async () => {
-  const w = await read('public/assets/js/kokoro_worker.js');
-  const audio = await read('public/assets/js/audio_core.js');
-  const code = w.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
-
-  // model_quantized.onnx removes the fp16 cast machinery that ORT's wasm CPU
-  // backend cannot execute, which is a real and correct observation. It still
-  // measured +64 MB at peak over two clean runs, and peak is what gets a tab
-  // killed. So it is reverted, and the numbers stay in the file.
-  assert.match(code, /const MODEL_FILE = 'model_q8f16\.onnx';/);
-  assert.doesNotMatch(code, /const MODEL_FILE = 'model_quantized\.onnx';/);
-  assert.match(w, /REVERTED on measurement/);
-  assert.match(w, /quantized run A     587 MB/);
-
-  // The version moved to v3, and NOT because the model changed -- it did not.
-  // Clause-level prosody did: seam silence sized to punctuation, and a slight
-  // ritardando into a terminal. That genuinely changes the rendered audio, so
-  // v2 chunks are stale and must not be replayed. The rule this test still
-  // guards is the real one: bump for a changed RENDER, never for a no-op swap.
-  assert.match(audio, /const KOKORO_NARRATION_CACHE_VERSION = 'kokorov4'/);
-
-  // The reasoning above only holds while this stays a CPU-only path.
-  assert.match(code, /executionProviders: \['wasm'\]/);
 });

@@ -76,6 +76,26 @@ describe('release updates', () => {
     expect(env.reload).toHaveBeenCalledTimes(1);
   });
 
+  it('forces a marked release once even while a reader is playing', async () => {
+    const { env, host } = start();
+    host.busy.mockReturnValue(true);
+    host.resumable.mockReturnValue(true);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    env.fetchShell.mockResolvedValue('<meta name="pocket-reader-refresh" content="412">' + shell('B'));
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(env.reload).toHaveBeenCalledTimes(1);
+    expect(takeReopenRequest()).toEqual(story);
+  });
+
+  it('does not force a later build that carries the same refresh marker', async () => {
+    document.head.innerHTML = '<meta name="pocket-reader-refresh" content="412">' + shell('A');
+    const { env, host } = start();
+    host.busy.mockReturnValue(true);
+    env.fetchShell.mockResolvedValue('<meta name="pocket-reader-refresh" content="412">' + shell('B'));
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(env.reload).not.toHaveBeenCalled();
+  });
+
   it('checks again on reconnect and rate-limits a reload that landed back on the same build', async () => {
     const first = start().env;
     first.fetchShell.mockRejectedValueOnce(new Error('offline'));

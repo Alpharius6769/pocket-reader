@@ -18,29 +18,6 @@ const audio = await readFile(new URL('../public/assets/js/audio_core.js', import
 //     `voice george_neutral failed: HTTP 404`, which is kokoro_worker.js's
 //     error string, not Pocket's.
 
-test('synth log lines are labelled with the engine that produced them', () => {
-  assert.match(audio, /function _synthEngineLabel\(\) \{/);
-  const fn = audio.slice(audio.indexOf('function _synthEngineLabel()'), audio.indexOf('function _logPocketQuality'));
-  assert.match(fn, /if \(engine === 'kokoro'\) return 'Kokoro';/);
-  assert.match(fn, /return 'Pocket';/);
-});
-
-test('no synth log line hardcodes "Pocket" any more', () => {
-  // The per-render line and every quality-guard line.
-  for (const dead of [
-    "`Pocket synth ${_ms}ms",
-    "'Pocket synth quality guard retrying failed cache paragraph'",
-    "`Pocket synth quality guard attempt ${level + 1} rejected`",
-    "'Pocket synth quality guard rejected every attempt; keeping the least-bad render'",
-    "`Pocket synth quality guard rejected paragraph (${reason})`",
-    "'Pocket synth accepted with a soft quality warning'",
-    "'Pocket WAV encoded'",
-  ]) {
-    assert.ok(!audio.includes(dead), `still hardcoded: ${dead}`);
-  }
-  assert.ok(audio.includes('`${_synthEngineLabel()} synth ${_ms}ms'));
-});
-
 test('the engine is recorded as a field, not only in the prose', () => {
   // So a report can be filtered by engine without inferring it from a voice id.
   const telemetry = audio.slice(audio.indexOf('throughputMode: _isPocketThroughputCache(),'));

@@ -96,7 +96,7 @@ test('a voice that resolved to a fallback asset is memoised under the requested 
   assert.ok((source.match(/_resetPocketVoiceRegistry\(\)/g) || []).length >= 5);
 });
 
-test('the cache loop only skips its delay for a hidden page, not an unfocused one', async () => {
+test('the cache loop honors delays and stops dispatching when hidden', async () => {
   const source = await read('public/assets/js/buffer_manager.js');
   const scheduler = source.slice(
     source.indexOf('_scheduleLoop(gen, delay = 0)'),
@@ -106,8 +106,8 @@ test('the cache loop only skips its delay for a hidden page, not an unfocused on
   // hasFocus() in the zero-delay condition cancelled every deliberate backoff
   // (notably the 1500ms post-failure pause) on any unfocused window.
   assert.doesNotMatch(scheduler, /hasFocus/);
-  assert.match(scheduler, /if \(delay === 0\)/);
-  assert.match(scheduler, /if \(document\.hidden\)/);
+  assert.match(scheduler, /setTimeout\(\(\) => this\._loop\(gen\), delay\)/);
+  assert.match(source, /async _loop\(gen\) \{\s*if \(document\.hidden/);
 });
 
 test('loadStory clears the active-abort slot only when it still owns it', async () => {
@@ -143,7 +143,7 @@ test('the cache-job resume record is not rewritten on every UI tick', async () =
   // updateUI runs on a 1s interval for the whole job.
   assert.match(source, /_persistCacheJob\(this, \{ force: false \}\)/);
   // pagehide / visibilitychange / pause still force an immediate write.
-  assert.ok((source.match(/_persistCacheJob\((?:this|BufferManager)\)/g) || []).length >= 3);
+  assert.ok((source.match(/_persistCacheJob\((?:this|BufferManager)\)/g) || []).length >= 2);
 });
 
 test('reading cached chapters compares structurally instead of stringifying twice', async () => {

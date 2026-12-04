@@ -51,6 +51,7 @@ export interface UpdateEnv {
 
 const MEMO_KEY = 'pr_v2_update';
 const REOPEN_KEY = 'pr_v2_update_reopen';
+export const FORCED_RELEASE_PARAM = 'pr_release';
 
 /** Shortly after starting: the launch itself may have come from an old stored shell. */
 export const FIRST_CHECK_MS = 15_000;
@@ -70,6 +71,10 @@ export function entryScript(html: string): string | null {
   const shell = document.createElement('template');
   shell.innerHTML = html;
   return runningEntry(shell.content);
+}
+
+function forceRevision(doc: ParentNode): number {
+  return Number(doc.querySelector('meta[name="pocket-reader-refresh"]')?.getAttribute('content')) || 0;
 }
 
 function runningEntry(doc: ParentNode): string | null {
@@ -147,6 +152,8 @@ export function watchForAppUpdate(host: UpdateHost, env: UpdateEnv = browserEnv(
   try { tried = JSON.parse(env.store.getItem(MEMO_KEY) || 'null'); } catch { /* private mode */ }
 
   let target: string | null = null;
+  let forceRefresh = false;
+  const myForceRevision = forceRevision(env.doc);
   let detectedAt = 0;
   let lastCheck = 0;
   let checking = false;
@@ -163,17 +170,19 @@ export function watchForAppUpdate(host: UpdateHost, env: UpdateEnv = browserEnv(
     // With a service worker, wait until it holds the new release: a reload on a
     // slow connection is answered from its stored shell, and until then that
     // is still the old one.
-    if (host.busy() || offline()) return;
+    if ((!forceRefresh && host.busy()) || offline()) return;
     const ready = !env.hasWorker() || await env.cached(wanted) ||
       (env.now() - detectedAt >= WORKER_WAIT_MS && await env.reachable(wanted));
-    if (stopped || wanted !== target || !ready || host.busy() || offline()) return;
+    if (stopped || wanted !== target || !ready || (!forceRefresh && host.busy()) || offline()) return;
     if (tried?.from === mine && tried.target === wanted && env.now() - tried.at < RETRY_MS) return;
-    if (env.doc.activeElement?.matches('input:not([type=button]), textarea, [contenteditable=true]')) return;
-    const quiet = env.doc.hidden ? !host.resumable() : untouched || env.now() - lastInput >= IDLE_MS;
-    if (!quiet) return;
+    if (!forceRefresh) {
+      if (env.doc.activeElement?.matches('input:not([type=button]), textarea, [contenteditable=true]')) return;
+      const quiet = env.doc.hidden ? !host.resumable() : untouched || env.now() - lastInput >= IDLE_MS;
+      if (!quiet) return;
+    }
     const story = host.openStory();
-    if (story && !write(env.store, REOPEN_KEY, { ...story, at: env.now() })) return;
-    if (!write(env.store, MEMO_KEY, { from: mine, target: wanted, at: env.now() })) return;
+    if (story && !write(env.store, REOPEN_KEY, { ...story, at: env.now() }) && !forceRefresh) return;
+    if (!write(env.store, MEMO_KEY, { from: mine, target: wanted, at: env.now() }) && !forceRefresh) return;
     stopped = true;
     env.reload();
   }
@@ -187,10 +196,13 @@ export function watchForAppUpdate(host: UpdateHost, env: UpdateEnv = browserEnv(
     try {
       // Anything that is not this app's shell (a sign-in page on hotel wifi,
       // an error page) names no bundle and changes nothing.
-      const found = entryScript((await env.fetchShell()) ?? '');
+      const shell = env.doc.createElement('template');
+      shell.innerHTML = (await env.fetchShell()) ?? '';
+      const found = runningEntry(shell.content);
       if (stopped) return;
       if (found !== target) detectedAt = env.now();
       target = found && found !== mine ? found : null;
+      forceRefresh = !!target && forceRevision(shell.content) > myForceRevision;
       if (target) env.refreshWorker();
     } catch { /* offline: ask again later */ } finally {
       checking = false;

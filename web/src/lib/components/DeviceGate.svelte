@@ -14,6 +14,7 @@
   let support = $state(initial);
   let asking = $state(false);
   let busy = $state(false);
+  const hasDeviceVoice = typeof window.speechSynthesis?.speak === 'function';
   const choosing = $derived(asking || support.status === 'ask');
 
   async function choose(id: string) {
@@ -21,6 +22,14 @@
     support = await bridge().deviceSupport();
     asking = false;
     if (support.status === 'supported') onsupported();
+  }
+
+  async function useDeviceVoice() {
+    const success = await attempt(async () => {
+      await bridge().setEngine('webspeech');
+      return true;
+    });
+    if (success) onsupported();
   }
 
   async function backup() {
@@ -40,6 +49,9 @@
       {#each support.options as option (option.id)}
         <button class="btn btn-tonal btn-block" type="button" onclick={() => choose(option.id)}>{option.label}</button>
       {/each}
+      {#if hasDeviceVoice}
+        <button class="btn btn-block" type="button" onclick={useDeviceVoice}>Continue with Device Voice</button>
+      {/if}
     </div>
   {:else}
     <h1>This device is not supported</h1>

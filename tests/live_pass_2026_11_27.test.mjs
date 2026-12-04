@@ -88,27 +88,6 @@ test('the page declares itself a playback app where the browser allows it', asyn
   assert.match(prepare, /try \{ if \(navigator\.audioSession\) navigator\.audioSession\.type = 'playback'; \} catch \(_\) \{\}/);
 });
 
-test('Kokoro gets four threads on a desktop with cores to spare, and only there', async () => {
-  const audio = await read('public/assets/js/audio_core.js');
-  const helper = slice(audio, 'function _styleTts2ThreadCount(recommended, settings = {}) {', '\n}\n');
-  // Evaluate the helper itself against stand-in globals.
-  const make = (env) => {
-    const fn = new Function('window', 'navigator', 'isMobileLikePlatform', `${helper}\n}\nreturn _styleTts2ThreadCount;`);
-    return fn({ crossOriginIsolated: env.isolated }, { userAgent: env.ua, maxTouchPoints: env.touch ?? 0, hardwareConcurrency: env.cores },
-      (ua) => /Android|iPhone|iPad|Mobile/i.test(ua));
-  };
-  const desktop = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/156 Safari/537.36';
-  assert.equal(make({ isolated: true, ua: desktop, cores: 16 })(2), 4);
-  assert.equal(make({ isolated: true, ua: desktop, cores: 8 })(2), 4);
-  assert.equal(make({ isolated: true, ua: desktop, cores: 4 })(2), 2, 'a small desktop keeps the policy value');
-  assert.equal(make({ isolated: false, ua: desktop, cores: 16 })(1), 1, 'no threads without isolation');
-  assert.equal(make({ isolated: true, ua: desktop, cores: 16 })(2, { lowMemoryMode: true }), 2);
-  assert.equal(make({ isolated: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) Mobile Safari', cores: 8 })(2), 2);
-  assert.equal(make({ isolated: true, ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari', cores: 8 })(4), 4, 'a phone keeps what the policy gave it');
-  // An iPad asking for the desktop site: a Mac user agent with a touchscreen.
-  assert.equal(make({ isolated: true, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', touch: 5, cores: 8 })(2), 2);
-});
-
 test('a story that cannot be fetched is explained in words', async () => {
   // The toast said "SCRAPE_FAILED", after two attempts at a request the server
   // had already answered with the reason.

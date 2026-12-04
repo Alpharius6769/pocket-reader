@@ -106,7 +106,7 @@ describe('RealBridge', () => {
   it('reads settings from the profile and writes patches back to it', async () => {
     const b = await makeBridge();
     const s = await b.getSettings();
-    expect(s).toMatchObject({ engine: 'pocket', voice: { pocket: 'mary', kokoro: 'am_puck' }, speed: 1.1, theme: 'light', onboarded: false });
+    expect(s).toMatchObject({ engine: 'pocket', voice: { pocket: 'mary', webspeech: null }, speed: 1.1, theme: 'light', onboarded: false });
     const seen: any[] = [];
     b.on('settings', (x) => seen.push(x));
     const next = await b.setSettings({ readerSize: 22, expressive: false, onboarded: true, theme: 'dark' });
@@ -505,7 +505,7 @@ describe('RealBridge', () => {
     w._resolveActiveEngine = () => 'webspeech';
     const b = await makeBridge();
     expect(b.getEngineState().deviceVoice).toBe(true);
-    w._resolveActiveEngine = () => 'kokoro';
+    w._resolveActiveEngine = () => 'pocket';
     expect(b.getEngineState().deviceVoice).toBeUndefined();
   });
 
@@ -614,12 +614,12 @@ describe('RealBridge', () => {
     w.currentStory = { storyKey: 's_1', title: 'T', chapters: [{ title: 'One', paragraphs: ['a'] }] };
     w.isPlaying = true;
     w.pausePlayback = vi.fn(() => { w.isPlaying = false; });
-    w.switchReaderVoiceEngine = vi.fn(async () => { w._resolveActiveEngine = () => 'kokoro'; });
+    w.switchReaderVoiceEngine = vi.fn(async () => { w._resolveActiveEngine = () => 'webspeech'; });
     w._releaseCurrentNarrationAudio = vi.fn();
     w.cancelNarrationRunway = vi.fn();
     let bypassSeen = false;
     w.togglePlayState = vi.fn(() => { bypassSeen = w.__narrationRunwayBypassOnce === true; w.isPlaying = true; return Promise.resolve(); });
-    await b.setEngine('kokoro');
+    await b.setEngine('webspeech');
     expect(w._releaseCurrentNarrationAudio).toHaveBeenCalled();
     expect(w.togglePlayState).toHaveBeenCalledTimes(1);
     expect(bypassSeen).toBe(true);

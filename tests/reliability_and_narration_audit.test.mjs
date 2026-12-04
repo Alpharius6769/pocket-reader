@@ -31,27 +31,14 @@ test('playback runway counts successful audio and cannot be bypassed by a paused
     'stopping an incomplete cache must retain the playback runway guard');
 });
 
-test('cache lifecycle always releases keep-alive resources and MessageChannel ports', async () => {
+test('stopping offline saving releases synthesis when playback is idle', async () => {
   const buffer = await read('public/assets/js/buffer_manager.js');
-  const audio = await read('public/assets/js/audio_core.js');
-  const finish = audio.match(/function _finishStory\(\)[\s\S]*?export function skipParagraph/)?.[0] || '';
-  assert.match(finish, /stopBgKeepAlive\(\)/);
-  assert.match(finish, /_scheduleWorkerIdleRelease\(\)/);
-  // The unthrottled hop moved out of _scheduleLoop into _messageChannelHop when
-  // the scheduler learned to keep its backoff on unfocused-but-visible pages.
-  // What matters is unchanged: wherever a MessageChannel is created for the
-  // cache loop, both ports are closed once it fires.
-  const hop = buffer.match(/_messageChannelHop\(gen\) \{[\s\S]*?\n  },/)?.[0] || '';
-  assert.match(hop, /new MessageChannel\(\)/);
-  assert.match(hop, /channel\.port1\.close\(\)/);
-  assert.match(hop, /channel\.port2\.close\(\)/);
-  assert.equal((buffer.match(/new MessageChannel\(\)/g) || []).length, 1,
-    'the cache loop should create its MessageChannel in exactly one place');
+  const stop = buffer.slice(buffer.indexOf('stop({ quiet'), buffer.indexOf('resume() {'));
+  assert.match(stop, /if \(!window\.isPlaying\) \{\s*window\.stopBgKeepAlive\?\.\(\);\s*window\.stopPocketNarrationWork\?\.\(\)/);
 });
-
 test('stopped or superseded cache loops cannot write into a later run', async () => {
   const buffer = await read('public/assets/js/buffer_manager.js');
-  const stopStart = buffer.indexOf('stop() {');
+  const stopStart = buffer.indexOf('stop({ quiet');
   const stopEnd = buffer.indexOf('resume() {');
   const stop = stopStart >= 0 && stopEnd > stopStart ? buffer.slice(stopStart, stopEnd) : '';
   const loopStart = buffer.indexOf('async _loop(gen)');

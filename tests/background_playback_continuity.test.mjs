@@ -46,36 +46,18 @@ test('the paragraph-end handler starts audio before bookkeeping', async () => {
     'playback must be started before daily/achievement bookkeeping runs');
 });
 
-test('background caching escapes hidden-tab timer throttling', async () => {
-  // Chrome clamps chained setTimeout to 1s on a hidden page, and to once per
-  // MINUTE after five minutes hidden. A MessageChannel hop is never throttled.
+test('offline saving stops when the app goes into the background', async () => {
   const source = await read('public/assets/js/buffer_manager.js');
-  assert.match(source, /_messageChannelHop/);
-  assert.match(source, /if \(document\.hidden\)[\s\S]{0,300}_messageChannelHop/);
-  assert.match(source, /new MessageChannel\(\)/);
+  assert.match(source, /async _loop\(gen\) \{\s*if \(document\.hidden/);
+  assert.match(source, /if \(document\.hidden && \(BufferManager\.isActive \|\| BufferManager\.paused\)\) \{\s*BufferManager\.stop\(\{ quiet: true \}\)/);
+  assert.doesNotMatch(source, /new MessageChannel\(|wakeLock\.request/);
 });
-
-test('the silent keep-alive is armed inside the user gesture, not on hide', async () => {
-  // startBgKeepAlive() calls play(). Deferring it until visibilitychange means
-  // calling play() on an already-hidden page, which iOS can refuse — leaving
-  // nothing to stop the process being suspended.
-  const buffer = await read('public/assets/js/buffer_manager.js');
-  const startCaching = (buffer.match(/window\.startCaching = async function[\s\S]*?\n};/)?.[0] || '')
-    // Strip line comments first — this function's own comment explains the
-    // await boundary, and matching that word would compare against prose.
-    .split(/\r?\n/).filter((line) => !line.trim().startsWith('//')).join('\n');
-  assert.match(startCaching, /startBgKeepAlive/);
-  const keepAliveAt = startCaching.indexOf('startBgKeepAlive');
-  const firstAwaitAt = startCaching.search(/\bawait\s+\w/);
-  assert.ok(firstAwaitAt > 0, 'startCaching should contain an await to guard against');
-  assert.ok(keepAliveAt < firstAwaitAt,
-    'the keep-alive must be armed before the first await surrenders the gesture');
-
+test('only active Pocket playback can start the keep-alive', async () => {
   const audio = await read('public/assets/js/audio_core.js');
+  assert.match(audio, /function startBgKeepAlive\(\) \{\s*if \(!window\.isPlaying \|\| !_isNeuralEngine/);
   const toggle = audio.match(/export function togglePlayState\(\)[\s\S]*?\n\}/)?.[0] || '';
   assert.match(toggle, /startBgKeepAlive\(\)/);
 });
-
 test('the playback lookahead keeps running while the screen is off', async () => {
   // Partially cached and live listening depend on it staying ahead of the
   // cursor while hidden; a document.hidden bail here would stall narration at

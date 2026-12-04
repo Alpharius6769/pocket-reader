@@ -48,7 +48,7 @@ test('the cache loop requeues a yield on its own budget', async () => {
   assert.match(buffer, /const yielded = err\?\.message === 'Narration cache yielded to playback';/);
   assert.match(buffer, /const counter = yielded \? 'yieldRetries' : 'resetRetries';/);
   assert.match(buffer, /const limit = yielded \? 40 : 6;/);
-  for (const worker of ['pocket_worker.js', 'kokoro_worker.js']) {
+  for (const worker of ['pocket_worker.js']) {
     const source = await read(`public/assets/js/${worker}`);
     assert.match(source, /= 'Narration cache yielded to playback';/, `${worker} posts the same message`);
   }
@@ -112,7 +112,7 @@ test('reloading an engine that already ran retries before stepping down', async 
   assert.match(wrapper, /_loadPocketEngineOnce\(\{ suppressDegrade: !last \}\)/,
     'the final retry is allowed to step down, so the reader is never left in silence');
   const once = slice(audio, 'async function _loadPocketEngineOnce(options = {}) {', '\n}\n\n// A failed engine');
-  assert.match(once, /if \(!options\.suppressDegrade\) _degradeNarrationEngine\(engineLabel, e\);/);
+  assert.match(once, /if \(!options\.suppressDegrade\) _fallbackToWebSpeech\(\);/);
 });
 
 // ── One engine load at a time ───────────────────────────────────────────────

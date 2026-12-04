@@ -9,7 +9,7 @@ import {
   POCKET_DEVICE_SETUP_KEY,
   isIosLikePlatform,
   detectMobilePlatform,
-} from './pocket_backend_policy.js?v=backend-v70';
+} from './pocket_backend_policy.js?v=backend-v82';
 const SETTINGS_RISK_ACK_KEY = 'pr_settings_risk_ack_v1';
 const SUPPORT_NOTICE_KEY = 'pr_device_support_notice_v2';
 const PROFILE_HANDOFF_KEY = 'pr_device_profile_handoff_v1';
@@ -381,7 +381,7 @@ function resultLabel(record) {
   // The narration engine belongs in this line: on a constrained phone it is a
   // bigger factor than the backend, and without it the summary reported a
   // WebGPU/WASM decision while staying silent about which model would run.
-  const SETUP_ENGINE_NAMES = { kokoro: 'Kokoro-82M', webspeech: 'the device voice', pocket: 'Pocket TTS' };
+  const SETUP_ENGINE_NAMES = { webspeech: 'the device voice', pocket: 'Pocket TTS' };
   const engine = SETUP_ENGINE_NAMES[record.narrationEngine] || 'Pocket TTS';
   const seconds = estimateModelDownloadSeconds(record.narrationEngine, record.downlinkMbps);
   // Only worth saying when it is long enough to be mistaken for a stall.
@@ -403,7 +403,7 @@ function readDownlinkMbps() {
 }
 
 export function estimateModelDownloadSeconds(engine, downlinkMbps) {
-  const megabytes = { kokoro: 86, pocket: 120 }[String(engine || '')] || 0;
+  const megabytes = { pocket: 120 }[String(engine || '')] || 0;
   const mbps = Number(downlinkMbps) || 0;
   if (!megabytes || !mbps) return 0;
   return Math.round((megabytes * 8) / mbps);

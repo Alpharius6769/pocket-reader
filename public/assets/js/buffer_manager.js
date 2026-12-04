@@ -1,5 +1,5 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v63';
+import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v71';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
@@ -7,11 +7,11 @@ import {
   writePocketExpressiveChoice,
   detectMobilePlatform,
   isMobileLikePlatform,
-  voicesForEngine,
-} from './pocket_backend_policy.js?v=backend-v70';
+  isNeuralEngine as _isNeuralEngine,
+} from './pocket_backend_policy.js?v=backend-v82';
 import { prLocal, prSession } from './safe_storage.js?v=safe-storage-v1';
 import { ui } from './core_events.js?v=core-events-v11';
-import { adoptNarrationPreset } from './library_core.js?v=library-core-v8';
+import { adoptNarrationPreset } from './library_core.js?v=library-core-v16';
 
 const POCKET_VOICES = window.POCKET_VOICES || [];
 const POCKET_DEFAULT_VOICE = window.POCKET_DEFAULT_VOICE || 'paul';
@@ -27,36 +27,13 @@ const CACHE_JOB_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // Its persisted queue is dropped so it cannot resurface through a resume path.
 try { localStorage.removeItem('pocketPrecacheQueue'); } catch (_) {}
 
-// 'pocket' and 'kokoro' are both the NEURAL path and cache identically; only
-// 'webspeech' (the OS voice) has nothing to pre-render. Checks that tested for
-// the literal 'pocket' silently disabled caching and Away Mode on exactly the
-// devices Kokoro was introduced to serve.
-function _isNeuralEngine(engine) {
-  // This module keeps its own copy. The last time an engine was missing from it,
-  // caching silently switched itself off for exactly the devices that engine was
-  // added to serve.
-  return engine === 'pocket' || engine === 'kokoro';
-}
-
 // The merged Voice Engine control also carries 'auto', which resolves to a
 // neural engine. Only an explicit 'webspeech' is non-neural.
 function _isNeuralControlValue(value) {
   return value !== 'webspeech';
 }
 
-// The voice id an engine can actually load, given a requested one.
-//
-// Every neural engine namespaces its voices, and handing one engine's id to
-// another is not a soft failure: Kokoro turns any string into
-// `voices/<id>.bin`, so a Pocket id arriving there 404s on every paragraph of
-// the story. Pocket has no allow-list here (it validates its own packs), so it
-// gets the canonicalisation POCKET_VOICES supports instead.
-function _voiceForEngine(engine, requested) {
-  if (voicesForEngine(engine).length) {
-    return window.resolveVoiceForEngine
-      ? window.resolveVoiceForEngine(engine, requested)
-      : (requested || '');
-  }
+function _voiceForEngine(_engine, requested) {
   const cleanVoice = typeof window.canonicalPocketVoice === 'function'
     ? window.canonicalPocketVoice(requested)
     : String(requested || POCKET_DEFAULT_VOICE).toLowerCase().trim();
@@ -477,8 +454,7 @@ function _awaitMobileNarrationGesture(action = 'cache') {
       // This function is invoked directly by the user's button tap. Keep media
       // creation and play()/resume() calls synchronous so iOS grants playback.
       window.preparePocketMobileMediaSession?.();
-      window.startBgKeepAlive?.();
-      window.closeFeatureDialog?.();
+        window.closeFeatureDialog?.();
       delete window.continuePocketNarrationAfterReload;
       delete window.__prPendingNarrationGesture;
       document.getElementById('pr-gesture-fallback')?.remove();
@@ -721,47 +697,6 @@ async function _resumeFastNarrationCache() {
   ui.say('Story preparation timed out. Open the story and try caching again.', 6000);
 }
 
-// ── Screen Wake Lock (keep the screen awake during active caching) ───────────
-// On mobile (esp. iOS) the screen sleeping suspends the synthesis Web Worker,
-// which freezes caching. Holding a screen wake lock while caching keeps the
-// display on. The browser auto-releases the lock whenever the tab is hidden, so
-// we re-acquire it on visibilitychange if caching is still running. It is
-// released the moment caching stops/completes/pauses, so listening-only sessions
-// still let the screen sleep normally.
-let _cacheWakeLock = null;
-async function _requestCacheWakeLock() {
-  if (_cacheWakeLock) return;                  // already held
-  if (!('wakeLock' in navigator)) return;      // unsupported (e.g. iOS < 16.4)
-  try {
-    _cacheWakeLock = await navigator.wakeLock.request('screen');
-    _cacheWakeLock.addEventListener('release', () => { _cacheWakeLock = null; });
-  } catch (e) {
-    _cacheWakeLock = null;                    // e.g. denied because tab not visible
-  }
-}
-function _releaseCacheWakeLock() {
-  if (!_cacheWakeLock) return;
-  try { _cacheWakeLock.release(); } catch (e) {}
-  _cacheWakeLock = null;
-}
-document.addEventListener('visibilitychange', () => {
-  const isCachingActive = BufferManager.isActive && !BufferManager.paused;
-  if (document.visibilityState === 'visible') {
-    if (isCachingActive) {
-      _requestCacheWakeLock();
-    }
-    if (typeof window.stopBgKeepAlive === 'function' && !window.isPlaying && !isCachingActive) {
-      window.stopBgKeepAlive();
-    }
-  } else if (document.visibilityState === 'hidden') {
-    if (isCachingActive || window.isPlaying) {
-      if (typeof window.startBgKeepAlive === 'function') {
-        window.startBgKeepAlive();
-      }
-    }
-  }
-});
-
 export const BufferManager = {
   isActive: false,
   paused: false,
@@ -885,17 +820,12 @@ export const BufferManager = {
         statusText += ` - last paragraph ${(this._lastSynthMs / 1000).toFixed(1)}s (${backendLabel})`;
       }
       if (awayBar) awayBar.classList.add('caching');
-      _requestCacheWakeLock();
-      if (typeof document !== 'undefined' && document.hidden && typeof window.startBgKeepAlive === 'function') {
-        window.startBgKeepAlive();
-      }
       // Rate-limited: this is the 1s UI ticker. The pagehide, visibilitychange
       // and pause() paths still force an immediate write.
       _persistCacheJob(this, { force: false });
     } else if (this.paused) {
       statusText = `Paused - ${pct}% cached${runwayText}`;
       if (awayBar) awayBar.classList.remove('caching');
-      _releaseCacheWakeLock();
       if (!window.isPlaying) window.stopBgKeepAlive?.();
     } else if (this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
       statusText = this.skippedCount > 0
@@ -915,13 +845,11 @@ export const BufferManager = {
         if (typeof window.saveLocalData === 'function') window.saveLocalData();
       }
       if (awayBar) awayBar.classList.remove('caching');
-      _releaseCacheWakeLock();
       _clearPersistedCacheJob();
       if (!window.isPlaying) window.stopBgKeepAlive?.();
     } else {
       statusText = `Offline caching is idle.`;
       if (awayBar) awayBar.classList.remove('caching');
-      _releaseCacheWakeLock();
       if (!window.isPlaying) window.stopBgKeepAlive?.();
     }
     ui.cachingProgress({
@@ -1092,15 +1020,7 @@ export const BufferManager = {
       if (this.containerEl) this.containerEl.style.display = 'none';
       return;
     }
-    // Engine-aware, because canonicalising against POCKET_VOICES rewrote any
-    // Kokoro id to donald_malone — so a Kokoro cache job was queued with a
-    // voice that engine has no file for, and every paragraph would have failed
-    // on a 404 for a voice table that does not exist.
     let voice;
-    // Engine-aware for EVERY neural engine, not just Kokoro. The comment above
-    // describes what happens otherwise, and it applies to any non-Pocket engine: the
-    // id is canonicalised against POCKET_VOICES, rewritten to donald_malone, and
-    // every paragraph 404s on a voice file that engine does not have.
     const presetVoice = window.currentStory?.narrationPreset?.voice;
     const savedVoice = window._savedVoiceForEngine?.(engine) || '';
     voice = typeof window._effectiveVoiceForEngine === 'function'
@@ -1133,6 +1053,7 @@ export const BufferManager = {
   },
 
   async start(mode = 'Normal') {
+    if (document.hidden || !_isNeuralEngine(_resolveActiveEngine())) return;
     if (window.deferForDeviceSetup?.(() => this.start(mode))) return;
     this.mode = mode;
     this.paused = false;
@@ -1154,24 +1075,8 @@ export const BufferManager = {
     // one of those results was discarded: the neural branch below forces 1, and
     // _ensureCacheBackendReady then sets the real count from the device policy.
     // The user ceiling now reaches that policy directly as userMaxWorkers.
-    const settings = window.userProfile?.settings || {};
     this.maxWorkers = 1;
-
-    // Pocket TTS is strictly capped to 1 worker to ensure memory safety and prevent race conditions
-    let activeEngine = settings.voiceEngine;
-    if (!activeEngine) {
-      try {
-        const raw = localStorage.getItem('pocketReaderData');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          activeEngine = parsed?.settings?.voiceEngine;
-        }
-      } catch (e) {}
-    }
-    // Reads the stored setting, which is 'pocket' for BOTH neural engines, so
-    // this happened to work for Kokoro. Made explicit rather than incidental:
-    // if the stored value ever distinguishes them, the modal must still show.
-    if (_isNeuralEngine(activeEngine)) {
+    if (_isNeuralEngine(_resolveActiveEngine())) {
       const earlyModal = document.getElementById('caching-progress-modal');
       if (earlyModal) {
         this.cachingModalEl = earlyModal;
@@ -1251,7 +1156,7 @@ export const BufferManager = {
     this.updateUI();
   },
 
-  stop() {
+  stop({ quiet = false } = {}) {
     // Invalidate every in-flight loop. A synthesis promise cannot always be
     // cancelled in the browser, but its eventual result must not write audio
     // or increment the counters of a later story/run.
@@ -1260,6 +1165,7 @@ export const BufferManager = {
     this.paused = false;
     this.queue = [];
     this.activeWorkers = 0;
+    this._currentSynthStartedAt = null;
     // Retain the session totals and story guard. "Stop caching" must not turn
     // an incomplete 14/20 runway into an accidental playback unlock. A new
     // buildQueue() replaces these values when another story starts caching.
@@ -1267,23 +1173,25 @@ export const BufferManager = {
     this._backendParallelStarted = false;
     window._pocketThroughputCache = false;
     window.trimPocketCacheWorkerPool?.();
-    if (!window.isPlaying) window.stopBgKeepAlive?.();
+    if (!window.isPlaying) {
+      window.stopBgKeepAlive?.();
+      window.stopPocketNarrationWork?.();
+    }
     this.updateUI();
-    _releaseCacheWakeLock();
     _clearPersistedCacheJob();
     // NOT virtue_smile: that is the 3-star rating beat, and its dialogue pool
     // is rating language ("A solid middle-of-the-road score"). The virtueSpeak
     // below is meant to replace the line, but only lands when the override
     // reaches this particular beat -- so every time it did not, stopping a
     // cache announced a review the reader never wrote.
-    ui.companion('virtue_explaining');
-    ui.say('Caching stopped.', 2500);
+    if (!quiet) {
+      ui.companion('virtue_explaining');
+      ui.say('Caching stopped.', 2500);
+    }
   },
 
   resume() {
-    if (!this.paused) return;
-    window.preparePocketMobileMediaSession?.();
-    window.startBgKeepAlive?.();
+    if (!this.paused || document.hidden) return;
     this.paused = false;
     this.updateUI();
     if (!this.isActive) {
@@ -1367,41 +1275,8 @@ export const BufferManager = {
     return window.isPlaying ? 350 : 80;
   },
 
-  // Chrome throttles hidden-page timers: chained setTimeouts clamp to 1s, and
-  // after 5 minutes hidden they fire once per MINUTE (intensive throttling;
-  // silent caching pages are not exempt — only audible ones are). Chaining the
-  // next paragraph through setTimeout added up to 60s of dead time per
-  // paragraph whenever the app was backgrounded during a cache job. A
-  // MessageChannel hop is never throttled, so hidden sessions continue at full
-  // synthesis speed; visible sessions keep the polite delay.
   _scheduleLoop(gen, delay = 0) {
-    // Only a HIDDEN page suffers timer throttling. The old condition also took
-    // the zero-delay path whenever the window merely lost focus, which silently
-    // cancelled every deliberate backoff — most importantly the 1500ms pause
-    // after a failed paragraph, turning it into an immediate retry storm on any
-    // unfocused-but-visible window.
-    if (delay === 0) {
-      this._messageChannelHop(gen);
-      return;
-    }
-    if (document.hidden) {
-      // Hidden pages clamp chained setTimeout to 1s, and to once per MINUTE
-      // after five minutes hidden. Wait out the intended delay on a timer that
-      // is allowed to be slow, then resume on an unthrottled MessageChannel hop.
-      setTimeout(() => this._messageChannelHop(gen), delay);
-      return;
-    }
     setTimeout(() => this._loop(gen), delay);
-  },
-
-  _messageChannelHop(gen) {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => {
-      channel.port1.close();
-      channel.port2.close();
-      this._loop(gen);
-    };
-    channel.port2.postMessage(0);
   },
 
   // Feed the CPU thermal guard. Only WASM synthesis counts: the WebGPU path
@@ -1465,21 +1340,15 @@ export const BufferManager = {
     if (!this._backendPreparationPromise) {
       this._backendPreparationPromise = (async () => {
         this._showModalStatus('Loading the narration engine for uncached audio...');
-        // Pocket-only. The backend planner probes WebGPU eligibility, runs a
-        // calibration pass and writes calibration state, none of which describes
-        // Kokoro -- and it resolves the voice through ensurePocketVoiceLoaded(),
-        // which answers a Pocket voice pack for any id it does not recognise.
-        // _loadPocketEngine already skips the planner for Kokoro; this is the
-        // other door into it.
-        if (_resolveActiveEngine() === 'pocket') {
-          await window.ensurePocketBackendOptimized?.(voice);
-        }
+        await window.ensurePocketBackendOptimized?.(voice);
+        if (gen !== this._generation || document.hidden) return;
         let workers = 1;
         try {
           workers = Math.max(1, Number(await window.preparePocketCacheWorkerPool?.()) || 1);
         } catch (error) {
           console.warn('[Cache] Parallel worker preparation retained one worker:', error?.message || error);
         }
+        if (gen !== this._generation || document.hidden) return;
         this.maxWorkers = workers;
         this._showModalStatus(`Caching narration — ${_narrationRuntimeLabel()}`);
         if (workers > 1 && !this._backendParallelStarted && gen === this._generation) {
@@ -1499,7 +1368,11 @@ export const BufferManager = {
   },
 
   async _loop(gen) {
-    if (gen !== this._generation) return;   // a newer run has superseded this loop
+    if (document.hidden || gen !== this._generation) return;   // a newer run has superseded this loop
+    if (this._coolingUntil > Date.now()) {
+      this._scheduleLoop(gen, this._coolingUntil - Date.now());
+      return;
+    }
     if (this.queue.length === 0 && this.activeWorkers > 0 && !this.paused && this.isActive) {
       this.updateUI();
       return;
@@ -1534,28 +1407,9 @@ export const BufferManager = {
     const task = this.queue.shift();
     this.activeWorkers++;
     try {
-      // The queue carries the engine that was live when the story was enqueued
-      // -- ONE value stamped onto hundreds of tasks, and a persisted job
-      // (CACHE_JOB_RESUME_KEY) carries it into an entirely new session.
-      //
-      // A narration engine can step down MID-JOB: _degradeNarrationEngine puts
-      // the replacement in memory only, deliberately, so one transient failure
-      // does not rewrite the reader's saved preference. From that moment
-      // task.engine names an engine that is no longer running, and every
-      // remaining paragraph resolves its voice through the OLD engine's routing
-      // before being dispatched to the NEW engine's worker. A Pocket id
-      // ("george_neutral", emotion suffix and all) arriving at the Kokoro
-      // worker becomes voices/george_neutral.bin -- HTTP 404, on every
-      // paragraph, until the circuit breaker skips the whole chapter. Live
-      // playback never had this problem because it re-reads the engine per
-      // paragraph; only the queue remembered.
-      const liveEngine = typeof _resolveActiveEngine === 'function' ? _resolveActiveEngine() : null;
-      if (liveEngine && liveEngine !== task.engine && _isNeuralEngine(liveEngine)) {
-        window.Diagnostics?.log('WARN', 'Cache job re-pointed at the engine that is actually running', {
-          queuedEngine: task.engine, liveEngine, queuedVoice: task.voice,
-        });
-        task.engine = liveEngine;
-        task.voice = _voiceForEngine(liveEngine, task.voice);
+      if (!_isNeuralEngine(_resolveActiveEngine())) {
+        this.stop({ quiet: true });
+        return;
       }
       // Resolve the final synthesizable voice asset for this chunk. When
       // expressive narration is enabled, the cache key includes both the
@@ -1674,6 +1528,7 @@ export const BufferManager = {
             recordNarrationRtf(diag.realTimeFactor);
           }
         } catch (err) {
+          if (gen !== this._generation || !this.isActive) return;
           this._currentSynthStartedAt = null;
           // A yield is the worker standing this paragraph down so the paragraph
           // the listener is waiting on can render first (see enqueueGeneration
@@ -1827,7 +1682,7 @@ export const BufferManager = {
       }
       await this._prefetchNextVoice();
       const thermal = evaluateCpuThermalRest(this._thermalHistory || []);
-      if (thermal.rest) {
+      if (thermal.rest && this.isActive && this.cachedCount < this.totalToCache) {
         // The chip is running hot enough to throttle itself: give it a real
         // rest. Plain setTimeout on purpose — background timer throttling can
         // only stretch the pause, and extra cooling time is harmless.
@@ -1890,8 +1745,10 @@ window.addEventListener('pagehide', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && (BufferManager.isActive || BufferManager.paused)) {
-    _persistCacheJob(BufferManager);
+  if (document.hidden && (BufferManager.isActive || BufferManager.paused)) {
+    BufferManager.stop({ quiet: true });
+    if (window.isPlaying && !window._pocketLiveSynthActive) window.stopPocketNarrationWork?.();
+    ui.notify('Offline saving stopped when the app went into the background. Saved audio is kept. Tap Save to continue.');
     return;
   }
   if (document.visibilityState === 'visible') {
@@ -1951,6 +1808,7 @@ async function _persistCurrentStoryChapters() {
 }
 
 async function _continueCaching(mode) {
+  if (document.hidden) return;
   // Record (and persist) the decision BEFORE any reload so it is never lost.
   _markCacheDecisionMade();
   // Persist chapters BEFORE the isolation reload so resume restores from cache
@@ -1967,9 +1825,10 @@ async function _continueCaching(mode) {
     return;
   }
   ui.closeCachePanel();
+  if (document.hidden) return;
   BufferManager.start(mode);
   ui.companion('virtue_explaining');
-  ui.say(`Caching started in ${mode} mode. I'll prepare the audio in the background!`, 5000);
+  ui.say('Saving narration. Keep Pocket Reader open while it prepares the audio.', 5000);
 }
 
 async function _ensureCachingStory(storyRef) {
@@ -2017,8 +1876,6 @@ function _showConstrainedCacheNotice(mode) {
 }
 
 window.chooseConstrainedCaching = function chooseConstrainedCaching(enableExpressive) {
-  window.preparePocketMobileMediaSession?.();
-  window.startBgKeepAlive?.();
   const mode = _pendingConstrainedCacheMode || 'Normal';
   const choice = enableExpressive ? 'enabled' : 'disabled';
   writePocketExpressiveChoice(localStorage, choice);
@@ -2030,10 +1887,7 @@ window.chooseConstrainedCaching = function chooseConstrainedCaching(enableExpres
 
 window.startCaching = async function(mode, storyRef = null) {
   if (window.deferForDeviceSetup?.(() => window.startCaching(mode, storyRef))) return;
-  // Preserve the user activation before story lookup, capability refresh, or an
-  // isolation handoff introduces an await boundary.
-  window.preparePocketMobileMediaSession?.();
-  window.startBgKeepAlive?.();
+  if (document.hidden || !_isNeuralEngine(_resolveActiveEngine())) return;
   if (!await _ensureCachingStory(storyRef)) {
     if (!window.isPlaying) window.stopBgKeepAlive?.();
     ui.say('That story could not be opened for offline caching.', 5000);
@@ -2070,10 +1924,6 @@ window.showCacheDecisionModal = function() {
   if (!window.currentStory) return;
   if (window._pocketSuppressCacheDecision) return;
   
-  // Both neural engines cache. Testing for the literal 'pocket' meant a Kokoro
-  // device opened a story and startCaching was never called at all — no modal,
-  // no queue, no narration. This is the same namespace slip as the queue
-  // builders and the generation gates.
   const engine = _resolveActiveEngine();
   if (_isNeuralEngine(engine)) {
     window.startCaching('Normal');

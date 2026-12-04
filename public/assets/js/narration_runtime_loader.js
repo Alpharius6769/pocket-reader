@@ -7,8 +7,8 @@ export function ensureNarrationRuntime() {
   if (window.__pocketNarrationRuntimeLoaded === true) return Promise.resolve(true);
   if (narrationRuntimePromise) return narrationRuntimePromise;
 
-  narrationRuntimePromise = import('./audio_core.js?v=audio-v283')
-    .then(() => import('./buffer_manager.js?v=buffer-v154'))
+  narrationRuntimePromise = import('./audio_core.js?v=audio-v294')
+    .then(() => import('./buffer_manager.js?v=buffer-v163'))
     .then(() => {
       window.__pocketNarrationRuntimeLoaded = true;
       return true;
@@ -59,11 +59,6 @@ function preparePocketDeferredMediaGesture() {
 window.preparePocketMobileMediaSession =
   window.preparePocketMobileMediaSession || preparePocketDeferredMediaGesture;
 
-const MEDIA_GESTURE_ACTIONS = new Set([
-  'togglePlayState',
-  'startCaching',
-]);
-
 const DEFERRED_NARRATION_ACTIONS = [
   'switchReaderVoiceEngine',
   'refreshVoiceSelectorForEngine',
@@ -88,7 +83,7 @@ const DEFERRED_NARRATION_ACTIONS = [
 
 DEFERRED_NARRATION_ACTIONS.forEach((name) => {
   const deferredAction = (...args) => {
-    if (MEDIA_GESTURE_ACTIONS.has(name)) preparePocketDeferredMediaGesture();
+    if (name === 'togglePlayState' && window._resolveActiveEngine?.() !== 'webspeech') preparePocketDeferredMediaGesture();
     return ensureNarrationRuntime().then(() => {
       const implementation = window[name];
       if (typeof implementation !== 'function' || implementation === deferredAction) {

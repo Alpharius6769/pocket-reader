@@ -75,11 +75,7 @@ test('caching requires a measured runway (twenty when slow or unknown) or story 
   // field_reports_engine_and_cache.test.mjs), not by this cache-job count.
 
   const startCaching = buffer.match(/window\.startCaching = async function[\s\S]*?\n};/)?.[0] || '';
-  assert.match(startCaching, /preparePocketMobileMediaSession\?\.\(\)/);
-  assert.ok(
-    startCaching.indexOf('preparePocketMobileMediaSession?.()') < startCaching.indexOf('await _ensureCachingStory'),
-    'media activation must happen synchronously before the first await',
-  );
+  assert.match(startCaching, /if \(document\.hidden \|\| !_isNeuralEngine/);
 });
 
 test('fast narration handoff restores URL-less library stories from IndexedDB', async () => {
@@ -106,7 +102,7 @@ test('quality recovery never resets the shared engine while another synthesis is
   const audio = await read('public/assets/js/audio_core.js');
   const generate = audio.match(/window\.generateChunk = async function[\s\S]*?\n};/)?.[0] || '';
 
-  assert.match(generate, /const canResetSharedEngine = \(\) => \(window\._pocketActiveSynthesis \|\| 0\) <= 1/);
+  assert.match(generate, /const canResetSharedEngine = \(\) => !document\.hidden && _canRunPocketWork\(epoch\) && \(window\._pocketActiveSynthesis \|\| 0\) <= 1/);
   assert.match(generate, /allowQualityRetry[\s\S]*?canResetSharedEngine\(\)/);
   assert.match(generate, /catch \(e\)[\s\S]*?if \(canResetSharedEngine\(\)\)\s*\{[\s\S]*?_resetPocketEngineForBackend/);
 });

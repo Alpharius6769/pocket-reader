@@ -35,7 +35,6 @@ test('AO3 search is available without the search form', async () => {
 test('the narration voice comes from settings, not from a <select>', async () => {
   const audio = await read('public/assets/js/audio_core.js');
   const saved = body(audio, 'function _savedVoiceForEngine(engine) {', 'window._savedVoiceForEngine');
-  assert.match(saved, /settings\.kokoroVoice/);
   assert.match(saved, /settings\.pocketVoice/);
   assert.match(saved, /settings\.webVoice/);
   const effective = body(audio, 'function _effectiveVoiceForEngine(engine) {', 'window._effectiveVoiceForEngine');

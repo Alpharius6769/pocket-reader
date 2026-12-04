@@ -1,4 +1,4 @@
-import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v63';
+import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v71';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -16,16 +16,10 @@ import {
   POCKET_WEBGPU_BUNDLE,
   POCKET_GPU_RESIDENT_STATE_BYTES,
   normalizePocketBackend,
-  readNarrationEngineOverride,
+  migrateNarrationEngine,
+  createNarrationWorkBudget,
+  isNeuralEngine as _isNeuralEngine,
   writeNarrationEngineOverride,
-  isKokoroVoice,
-  DEVICE_VOICE_ENGINE,
-  voicesForEngine,
-  voiceGender,
-  coerceVoiceForEngine,
-  NARRATION_ENGINE_TIERS,
-  KOKORO_VOICES,
-  KOKORO_DEFAULT_VOICE,
   recommendedWasmThreadCount,
   recommendedPocketCacheWorkerCount,
   browserMajorVersion,
@@ -54,7 +48,7 @@ import {
   POCKET_LIGHT_AFTER_LOST_LOADS,
   POCKET_LOAD_MARK_KEY,
   readLostPocketLoads,
-} from './pocket_backend_policy.js?v=backend-v70';
+} from './pocket_backend_policy.js?v=backend-v82';
 import {
   POCKET_PERFORMANCE_POLICY_VERSION,
   shouldRetryPocketQuality,
@@ -194,31 +188,6 @@ const POCKET_EMOTION_PATTERN = new RegExp(`_(${POCKET_ALL_EMOTIONS.join('|')})$`
 // narrv26: per-channel english_2026-10 models everywhere, FP16 vocoder on phones.
 const POCKET_NARRATION_CACHE_VERSION = 'narrv26';
 const POCKET_BACKEND_CACHE_VERSION = 'backendv2';
-// Kokoro's render-shape version. Bump whenever anything that changes the audio
-// for the same (text, voice) changes: the chunk cap, the clause rejoin, the
-// phonemizer, or the model revision. v2 = text now goes through
-// normalizeForPocketTts (pronunciation overrides, contractions, [Ns] strip).
-// Back to v2 deliberately: the v3 model swap was measured and reverted, so the
-// engine is once again the exact one that rendered every v2 entry. Returning the
-// key restores those caches instead of forcing a third full re-render for a
-// render that is now identical again.
-// Known edge: on engines older than Safari 17.4 / Chrome 124 the espeak data
-// package previously failed to unpack (see the polyfill in kokoro_worker), so
-// v2 audio cached on THOSE devices was rendered without espeak's dictionaries.
-// Reverting the key re-serves it. That is not a regression -- it is the state
-// they were already in -- and fixing it would cost everyone else a re-render.
-const KOKORO_NARRATION_CACHE_VERSION = 'kokorov4'; // kokorov4: punctuation pauses at 60%
-const NEURAL_CACHE_VERSIONS = Object.freeze({
-  kokoro: KOKORO_NARRATION_CACHE_VERSION,
-});
-
-// Kokoro is the single-session StyleTTS2 engine. Everything that differs from
-// Pocket (cache tagging, tag variants, voice resolution, the backend plan)
-// branches on this predicate rather than on an engine name, so a future engine
-// of the same family is added in one place.
-function _isStyleTts2Engine(engine) {
-  return engine === 'kokoro';
-}
 // Identity-anchored voice pack subpath on B2 (see Back end/tools/build_anchored_pack_v2.py).
 // Every v2 emotion state shares a neutral identity anchor, so emotion switches keep
 // the same perceived speaker. Loader falls back to the legacy v1 files when a v2
@@ -910,14 +879,6 @@ function _buildPocketProsodyOpts(selectedVoice, overrides = {}) {
 // The tag never reaches the worker or voice resolution; it is purely
 // a storage key suffix.
 function _prosodyCacheTag(engine, throughputOverride = null) {
-  // Kokoro renders are versioned too. This returned '' for every non-Pocket
-  // engine, so a Kokoro chunk was keyed on position and voice alone and carried
-  // none of the markers that say HOW it was rendered. Changing the per-inference
-  // chunk cap (510 -> 192, and now 192/256 by device class) moves every seam in
-  // a paragraph, and audio rendered under the old cap was being replayed as if
-  // nothing had changed -- textHash catches re-segmentation of the paragraph,
-  // not a change in how that paragraph is split for inference.
-  if (_isStyleTts2Engine(engine)) return `#${NEURAL_CACHE_VERSIONS[engine]}`;
   if (engine !== 'pocket') return '';
   const s = window.userProfile?.settings || {};
   const wordsMode = s.chunkMode === 'words';
@@ -967,7 +928,6 @@ window._prosodyCacheTag = _prosodyCacheTag;
 // seed, LSD), so there is a single current tag. The throughputOverride
 // argument is kept so older callers do not throw; it no longer changes the key.
 function _prosodyCacheTagVariants(engine) {
-  if (_isStyleTts2Engine(engine)) return [_prosodyCacheTag(engine)];
   if (engine !== 'pocket') return [''];
   return [_prosodyCacheTag(engine)];
 }
@@ -1033,9 +993,6 @@ window.getPocketTtsRuntimeConfig = function getPocketTtsRuntimeConfig() {
 };
 
 export function resolveVoiceWithSentiment(engine, voice, text, ctx = null) {
-  // Kokoro carries no per-emotion voice variants, so there is nothing to route:
-  // the requested voice is the voice.
-  if (_isStyleTts2Engine(engine)) return window.resolveVoiceForEngine(engine, voice);
   if (engine !== 'pocket') return _normalizeVoice(engine, voice || null);
   return _resolvePocketRoute(engine, voice, text, ctx).voiceId;
 }
@@ -1053,34 +1010,7 @@ window.resolveVoiceWithSentiment = resolveVoiceWithSentiment;
 // left all four unreferenced, and a fifth path to the same decision is exactly
 // what made "which engine is running" ambiguous in the first place.
 
-window.KOKORO_VOICES = KOKORO_VOICES;
-window.KOKORO_DEFAULT_VOICE = KOKORO_DEFAULT_VOICE;
-window.isKokoroVoice = isKokoroVoice;
 
-// Which voice id to hand the worker for the engine that is actually running.
-// A Pocket voice id means nothing to Kokoro and vice versa, so a stored voice
-// from the other engine must not leak across.
-window.voicesForEngine = voicesForEngine;
-
-window.resolveVoiceForEngine = function resolveVoiceForEngine(engine, voice) {
-  const allowed = voicesForEngine(engine);
-  if (!allowed.length) return voice;          // Pocket validates its own packs.
-  const requested = String(voice || '').toLowerCase().trim();
-  if (allowed.some((v) => v.id === requested)) return requested;
-  const settings = window.userProfile?.settings || {};
-  const saved = String(settings.kokoroVoice || '')
-    .toLowerCase().trim();
-  // The saved voice is this reader's own earlier pick for the target engine, so
-  // it is the right answer for an empty or unrecognisable request. It is the
-  // WRONG answer when they have just deliberately chosen a specific narrator
-  // and a tier step-down is carrying that choice across: asking for George and
-  // being read to by af_bella is the app plainly contradicting the control the
-  // reader just used. Honour the gender they picked; fall back to the saved
-  // voice whenever it does not conflict, or nothing is known.
-  const wanted = voiceGender(requested);
-  if (wanted && voiceGender(saved) !== wanted) return coerceVoiceForEngine(engine, requested);
-  return coerceVoiceForEngine(engine, saved);
-};
 
 
 // The narration worker pool is sized by recommendedPocketCacheWorkerCount()
@@ -1166,6 +1096,31 @@ let ttsWorkers = [];
 let ttsQueue = {};
 let ttsMsgId = 0;
 let _engineReadyResolve = null;
+let _pocketWorkEpoch = 0;
+const _narrationWorkBudget = createNarrationWorkBudget();
+
+function _canRunPocketWork(epoch = _pocketWorkEpoch) {
+  return epoch === _pocketWorkEpoch && (!document.hidden || window.isPlaying);
+}
+
+function _stopPocketNarrationWork() {
+  _pocketWorkEpoch++;
+  cancelNarrationRunway();
+  if (!window.isPlaying) stopBgKeepAlive();
+  if (_runway?.preparing) {
+    _runway = { ..._runway, preparing: false };
+    ui.runway(_runway);
+  }
+  if (_engineReadyResolve) {
+    _engineReadyResolve();
+    _engineReadyResolve = null;
+  }
+  _endPocketLoad(false);
+  _setPlayBtnLoading(false);
+  try { localStorage.removeItem(POCKET_TTS_INIT_PENDING_KEY); } catch (_) {}
+  void _resetPocketEngineForBackend();
+}
+window.stopPocketNarrationWork = _stopPocketNarrationWork;
 let _engineReadyPromise = null;
 let loadedVoiceEngine = null;
 let _pocketBackendPlanPromise = null;
@@ -1519,6 +1474,7 @@ let _pocketReloadRetryPromise = null;
 async function _loadPocketEngine() {
   if (_pocketReloadRetryPromise) return _pocketReloadRetryPromise;
   const engine = _resolveActiveEngine();
+  const epoch = _pocketWorkEpoch;
   const isReload = _enginesLoadedThisPage.has(engine);
   const first = await _loadPocketEngineOnce({ suppressDegrade: isReload });
   if (first) {
@@ -1535,6 +1491,7 @@ async function _loadPocketEngine() {
         engine, attempt: attempt + 1, backoffMs: POCKET_RELOAD_BACKOFF_MS[attempt],
       });
       await new Promise((resolve) => setTimeout(resolve, POCKET_RELOAD_BACKOFF_MS[attempt]));
+      if (!_canRunPocketWork(epoch)) return false;
       const last = attempt === POCKET_RELOAD_BACKOFF_MS.length - 1;
       if (await _loadPocketEngineOnce({ suppressDegrade: !last })) return true;
     }
@@ -1549,6 +1506,7 @@ async function _loadPocketEngine() {
 
 async function _loadPocketEngineOnce(options = {}) {
   const initializationStartedAt = performance.now();
+  const epoch = _pocketWorkEpoch;
   // A reset clears state at once and then waits for the terminated worker's heap
   // to go (see _resetPocketEngineForBackend). Wait for that before allocating.
   //
@@ -1559,11 +1517,7 @@ async function _loadPocketEngineOnce(options = {}) {
   // once, and narration fell to the device voice.
   while (_pocketResetPromise) { try { await _pocketResetPromise; } catch (_) {} }
   const engine = _resolveActiveEngine();
-  const settings = window.userProfile?.settings || {};
-  // Both neural engines load through this path. They speak the same worker
-  // protocol, so everything below is shared; only the script URL and the voice
-  // namespace differ.
-  if (engine !== 'pocket' && !_isStyleTts2Engine(engine)) return false;
+  if (!_isNeuralEngine(engine) || !_canRunPocketWork(epoch)) return false;
 
   if (loadedVoiceEngine !== engine) {
     console.log(`[AudioCore] Voice engine changed from ${loadedVoiceEngine} to ${engine}. Terminating active workers.`);
@@ -1606,66 +1560,20 @@ async function _loadPocketEngineOnce(options = {}) {
   _setProgressFill(1);
   // Ensure GPU detection has finished before reporting hardware details.
   await _gpuDetectionPromise;
-  // Kokoro has one WASM graph and no WebGPU variant, so the Pocket backend
-  // planner (eligibility probes, calibration, GPU demotion bookkeeping) has
-  // nothing to decide and running it would only spend time and write
-  // calibration state that does not describe this engine.
-  // threadCount was a hardcoded 1 here, which nothing read -- the StyleTTS2
-  // workers answered with their own Math.min(2, cores) and ignored the init
-  // message. Now that they take it, this stub has to carry a real number or a
-  // Pixel would go from 2 threads to 1.
-  //
-  // recommendedWasmThreadCount is a pure function of the device signals, so
-  // calling it does not reintroduce any of what the note below avoids: the
-  // eligibility probe, the calibration read/write and the demotion bookkeeping
-  // all live in _preparePocketBackendPlan and stay skipped.
-  const styleTts2Connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-  const backendPlan = _isStyleTts2Engine(engine)
-    ? {
-      preference: 'wasm',
-      selectedBackend: 'wasm',
-      threadCount: _styleTts2ThreadCount(recommendedWasmThreadCount({
-        crossOriginIsolated: window.crossOriginIsolated === true,
-        hardwareConcurrency: Number(navigator.hardwareConcurrency || 0),
-        mobile: isMobileLikePlatform(navigator.userAgent || ''),
-        platform: detectMobilePlatform(navigator.userAgent || ''),
-        userAgent: navigator.userAgent || '',
-        memoryGb: Number(navigator.deviceMemory || 0),
-        saveData: styleTts2Connection?.saveData === true,
-        lowMemoryMode: settings.lowMemoryMode === true,
-      }), settings),
-      eligibility: { eligible: false },
-    }
-    : await _preparePocketBackendPlan();
-  // Publish it. _preparePocketBackendPlan does this for Pocket via Object.assign,
-  // and skipping the planner for StyleTTS2 skipped the publication too -- so the
-  // runtime object kept threadCount: 1 from its own declaration while the worker
-  // ran on two or four. Everything user-facing reads the runtime object.
-  if (_isStyleTts2Engine(engine)) {
-    Object.assign(_pocketBackendRuntime, {
-      preference: backendPlan.preference,
-      selectedBackend: backendPlan.selectedBackend,
-      threadCount: backendPlan.threadCount,
-      precision: 'int8',
-      gpuResidentStateBytes: 0,
-      graphCapture: false,
-      mimiProvider: 'wasm-threaded',
-      gpuSyncGroupBlocks: 1,
-      rejectionReason: '',
-    });
-  }
+  const backendPlan = await _preparePocketBackendPlan();
   const vendor = _gpuVendor || 'unknown';
   // A second complete inference worker is allowed only for positively
   // high-memory desktop cache jobs. The shared policy keeps every mobile,
   // saver, low-battery, WebGPU, and non-isolated session on one worker.
   let nWorkers = await _recommendedPocketCacheWorkers(backendPlan);
+  if (!_canRunPocketWork(epoch)) return false;
   _pocketBackendRuntime.cacheWorkerCount = nWorkers;
 
-  const ENGINE_LOAD_LABELS = { kokoro: 'Kokoro TTS', pocket: 'Pocket TTS' };
-  let engineLabel = ENGINE_LOAD_LABELS[engine] || 'Pocket TTS';
+  const engineLabel = 'Pocket TTS';
   _setStatus(`Loading ${engineLabel} (${backendPlan.selectedBackend === 'webgpu' ? 'WebGPU FP16' : 'threaded WASM'})...`);
 
   let engineLoadTimerId = null;
+  const readyPromise = _engineReadyPromise;
   try {
     let workersReady = 0;
     let workerFailed = 0;
@@ -1675,13 +1583,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // A fixed absolute, versioned URL is essential for installed PWAs: a
         // timestamp cache-buster misses the app-shell cache and a relative URL
         // resolves consistently from every static-app route.
-        const WORKER_SCRIPTS = {
-          kokoro: 'assets/js/kokoro_worker.js?v=kokoro-v62',
-          pocket: 'assets/js/pocket_worker.js?v=pocket-worker-v149',
-        };
-        const workerScript = new URL(
-          WORKER_SCRIPTS[engine] || WORKER_SCRIPTS.pocket, document.baseURI,
-        ).href;
+        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v157', document.baseURI).href;
         const worker = new Worker(workerScript, { type: 'module' });
         const workerObj = { id: i, worker: worker, activeTasks: 0, ready: false };
         ttsWorkers.push(workerObj);
@@ -1696,6 +1598,7 @@ async function _loadPocketEngineOnce(options = {}) {
             resolveSpawn(success);
           }
         };
+        workerObj.stopStartup = () => done(false);
 
         // Silence watchdog for worker startup.
         //
@@ -2076,16 +1979,6 @@ async function _loadPocketEngineOnce(options = {}) {
 
         worker.postMessage({
           type: 'init',
-          // The engine actually being started. Neither worker reads this today,
-          // but a message that names the wrong engine is a trap for the next
-          // thing that does -- and this whole file's history is that trap.
-          voiceEngine: engine,
-          // ...and the voices that engine owns, from the single catalog rather
-          // than a copy inside the worker. A StyleTTS2 worker builds a URL
-          // straight from the id it is given, so one belonging to another
-          // engine becomes a 404 per paragraph rather than an error anybody can
-          // read. Empty for Pocket, which validates its own packs.
-          voiceIds: (typeof voicesForEngine === 'function' ? voicesForEngine(engine) : []).map((v) => v.id),
           backendPreference: backendPlan.preference,
           selectedBackend: backendPlan.selectedBackend,
           wasmThreadCount: backendPlan.threadCount,
@@ -2118,15 +2011,17 @@ async function _loadPocketEngineOnce(options = {}) {
       );
     });
     const initializeWorkers = async () => {
-      for (let i = 0; i < nWorkers; i++) {
+      for (let i = 0; i < nWorkers && _canRunPocketWork(epoch); i++) {
         await spawnWorker(i);
       }
-      await _engineReadyPromise;
+      await readyPromise;
     };
     await Promise.race([initializeWorkers(), engineLoadTimeout]);
+    if (!_canRunPocketWork(epoch)) return false;
     clearTimeout(engineLoadTimerId);
     if (neuralState === 'failed') throw new Error('Worker init failed');
   } catch (e) {
+    if (!_canRunPocketWork(epoch)) return false;
     _setNeuralState('failed');
     console.error(`Failed to load ${engineLabel} Web Workers:`, e);
     ttsWorkers.forEach(w => {
@@ -2137,86 +2032,19 @@ async function _loadPocketEngineOnce(options = {}) {
       _engineReadyResolve();
       _engineReadyResolve = null;
     }
-    if (!options.suppressDegrade) _degradeNarrationEngine(engineLabel, e);
+    if (!options.suppressDegrade) _fallbackToWebSpeech();
   } finally {
     clearTimeout(engineLoadTimerId);
-    _setPlayBtnLoading(false);
-    try { localStorage.removeItem(POCKET_TTS_INIT_PENDING_KEY); } catch (_) {}
-    _endPocketLoad(neuralState === 'ready');
+    if (epoch === _pocketWorkEpoch) {
+      _setPlayBtnLoading(false);
+      try { localStorage.removeItem(POCKET_TTS_INIT_PENDING_KEY); } catch (_) {}
+      _endPocketLoad(neuralState === 'ready');
+    }
   }
 
   _pocketInitializationMs = Math.round(performance.now() - initializationStartedAt);
   return neuralState === 'ready';
 }
-
-// A failed engine steps DOWN the ladder before it gives up on neural narration
-// altogether.
-//
-// This used to go straight from any neural engine to the device voice. The
-// three tiers exist precisely because devices differ in what they can hold, so
-// jumping the whole ladder threw away the two answers most likely to work: a
-// phone that cannot sustain Pocket over a long session -- thermally, or once
-// other tabs have taken the memory -- can almost always still run Kokoro, and
-// failing that, the device voice still speaks. Trading a neural voice for a robotic one on
-// the first worker death is the single biggest quality cliff in the app, and it
-// is at its most likely hours into a session, which is exactly when a reader is
-// least willing to lose the narrator.
-//
-// In memory only, like _fallbackToWebSpeech: the reader's saved preference is
-// never rewritten, and a reload retries their real choice from the top.
-const _failedNarrationEngines = new Set();
-window._failedNarrationEngines = _failedNarrationEngines;
-
-function _nextNarrationTierDown(engine) {
-  const index = NARRATION_ENGINE_TIERS.indexOf(engine);
-  if (index <= 0) return null;   // unknown, or already the lightest tier
-  for (let next = index - 1; next >= 0; next -= 1) {
-    const candidate = NARRATION_ENGINE_TIERS[next];
-    if (!_failedNarrationEngines.has(candidate)) return candidate;
-  }
-  return null;
-}
-
-function _degradeNarrationEngine(engineLabel, error) {
-  const failed = _resolveActiveEngine();
-  _failedNarrationEngines.add(failed);
-  const nextEngine = _nextNarrationTierDown(failed);
-  if (!nextEngine || nextEngine === DEVICE_VOICE_ENGINE) {
-    // Nothing lighter left to try. The device voice is the honest answer now,
-    // and it has its own path: it is not a worker, so it must not be recorded
-    // as a runtime engine override.
-    _fallbackToWebSpeech();
-    return false;
-  }
-  window.Diagnostics?.log?.('WARN', 'Narration engine failed; stepping down a tier', {
-    failed,
-    nextEngine,
-    reason: error?.message || String(error || ''),
-    alreadyFailed: [..._failedNarrationEngines],
-  });
-  // Reflect it in the controls WITHOUT persisting, so the reader can see which
-  // engine is actually speaking and still finds their own choice next launch.
-  for (const id of ['voice-engine-select', 'reader-engine-select']) {
-    const select = document.getElementById(id);
-    if (select && [...select.options].some((option) => option.value === nextEngine)) {
-      select.value = nextEngine;
-    }
-  }
-  window._pocketRuntimeEngineOverride = nextEngine;
-  ui.notify(
-    `${engineLabel} could not start on this device. Switching to ${nextEngine} narration.`,
-  );
-  // The voice must move with the engine. A voice id from the failed engine
-  // handed to the next one is an unknown id at the worker, which stalls for 60 s
-  // rather than failing -- the same contract the retired-voice aliases protect.
-  try {
-    const current = _savedVoiceForEngine(failed);
-    const coerced = coerceVoiceForEngine(nextEngine, current);
-    if (coerced && coerced !== current) ui.voiceListChanged(nextEngine);
-  } catch (_) { /* the selector is cosmetic here; the engine switch is what matters */ }
-  return true;
-}
-window._degradeNarrationEngine = _degradeNarrationEngine;
 
 // A neural engine that fails to load must not rewrite the reader's saved
 // preference, and it must not silence the fallback it just promised.
@@ -2239,6 +2067,8 @@ function _fallbackToWebSpeech() {
 
   _setStatus('Engine failed to load. Check diagnostics for details.');
   window._pocketNeuralEngineUnavailable = true;
+  _stopKeepAliveAudio();
+  ui.engineControlsChanged();
 
   // Reflect the temporary state in the controls WITHOUT writing it to the
   // profile, so the reader can see which voice is speaking and still finds
@@ -2453,7 +2283,14 @@ export function preparePocketMobileMediaSession() {
 }
 window.preparePocketMobileMediaSession = preparePocketMobileMediaSession;
 
+function _stopKeepAliveAudio() {
+  for (const element of [_bgKeepAlive, _premiumAudio?.dataset?.pocketUnlock === '1' ? _premiumAudio : null]) {
+    if (element && !element.paused) element.pause();
+  }
+}
+
 export function startBgKeepAlive() {
+  if (!window.isPlaying || !_isNeuralEngine(_resolveActiveEngine())) return;
   const audio = _ensureBgKeepAlive();
   if (audio && audio.paused) {
     audio.play().catch(() => {});
@@ -2461,17 +2298,10 @@ export function startBgKeepAlive() {
   if (_premiumAudio?.dataset?.pocketUnlock === '1' && _premiumAudio.paused) {
     _premiumAudio.play().catch(() => {});
   }
-  if (window.isPlaying) _updateMediaSession(true);
+  _updateMediaSession(true);
 }
 export function stopBgKeepAlive() {
-  const isCachingActive = Boolean(window.BufferManager?.isActive && !window.BufferManager?.paused);
-  if (_bgKeepAlive && !_bgKeepAlive.paused && !window.isPlaying && !isCachingActive) {
-    try { _bgKeepAlive.pause(); } catch (_) {}
-  }
-  if (_premiumAudio?.dataset?.pocketUnlock === '1'
-      && !_premiumAudio.paused && !window.isPlaying && !isCachingActive) {
-    try { _premiumAudio.pause(); } catch (_) {}
-  }
+  if (!window.isPlaying || !_isNeuralEngine(_resolveActiveEngine())) _stopKeepAliveAudio();
   if (!window.isPlaying) _updateMediaSession(false);
 }
 window.startBgKeepAlive = startBgKeepAlive;
@@ -2492,6 +2322,11 @@ window.stopBgKeepAlive  = stopBgKeepAlive;
 // resume from the lock screen.
 export function releaseAudioSession() {
   window.isPlaying = false;
+  _clearBackgroundPlaybackCheck();
+  _cancelDeviceSpeech();
+  if (!window.BufferManager?.isActive && (document.hidden || window._pocketActiveSynthesis > 0)) {
+    _stopPocketNarrationWork();
+  }
   try { _activePocketStream?.stop?.(); } catch (_) {}
   _activePocketStream = null;
   const narration = window.currentAudio;
@@ -2526,21 +2361,66 @@ window.addEventListener('pagehide', (event) => {
   releaseAudioSession();
 });
 
-// Resume after app comes back to foreground or transitions to background
+const BACKGROUND_PLAYBACK_STALL_MS = 20000;
+let _backgroundPlaybackTimer = null;
+let _deviceSpeechTimer = null;
+
+function _clearBackgroundPlaybackCheck() {
+  clearTimeout(_backgroundPlaybackTimer);
+  _backgroundPlaybackTimer = null;
+}
+
+function _stopStalledPlayback() {
+  if (!window.isPlaying) return;
+  pausePlayback();
+  _releaseCurrentAudio();
+  if (window.BufferManager?.isActive) window.BufferManager.stop({ quiet: true });
+  _stopPocketNarrationWork();
+  window.saveLocalData?.();
+  ui.notify('Playback stopped after an interruption. Tap Play to resume from this paragraph.');
+}
+
+function _watchBackgroundPlayback() {
+  _clearBackgroundPlaybackCheck();
+  if (!document.hidden || !window.isPlaying || !_isNeuralEngine(_resolveActiveEngine())) return;
+  let lastProgressAt = Date.now();
+  let previousAudio;
+  let previousTime = 0;
+  const check = () => {
+    if (!document.hidden || !window.isPlaying || !_isNeuralEngine(_resolveActiveEngine())) return;
+    const audio = window.currentAudio;
+    const narrating = audio instanceof HTMLAudioElement && audio.dataset?.pocketNarration === '1'
+      && !audio.paused && !audio.ended;
+    const clock = narrating ? audio : (_activePocketStream && !_activePocketStream.stopped ? _audioCtx : null);
+    const time = Number(clock?.currentTime) || 0;
+    if (clock && (clock !== previousAudio || time > previousTime)) lastProgressAt = Date.now();
+    previousAudio = clock;
+    previousTime = time;
+    if (Date.now() - lastProgressAt >= BACKGROUND_PLAYBACK_STALL_MS) {
+      _stopStalledPlayback();
+      return;
+    }
+    _backgroundPlaybackTimer = setTimeout(check, 4000);
+  };
+  check();
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    _clearBackgroundPlaybackCheck();
     _updateMediaSession(window.isPlaying);
-    // Narration that stalled while the page was hidden starts again here.
     _recoverStalledPlayback('visible');
     _closeLockSession();
-    const isCachingActive = Boolean(window.BufferManager?.isActive && !window.BufferManager?.paused);
-    if (!window.isPlaying && !isCachingActive) {
-      stopBgKeepAlive();
-    }
+    if (!window.isPlaying) stopBgKeepAlive();
   } else if (document.visibilityState === 'hidden') {
-    const isCachingActive = Boolean(window.BufferManager?.isActive && !window.BufferManager?.paused);
-    if (window.isPlaying || isCachingActive) {
+    if (window.isPlaying) {
       startBgKeepAlive();
+      _watchBackgroundPlayback();
+    } else {
+      stopBgKeepAlive();
+      if (!window.BufferManager?.isActive && (neuralState === 'loading' || window._pocketActiveSynthesis > 0)) {
+        _stopPocketNarrationWork();
+      }
     }
     _openLockSession();
   }
@@ -2558,7 +2438,17 @@ const PLAY_IN_FLIGHT_STALE_MS = 20000;
 
 function _recoverStalledPlayback(reason) {
   if (!window.isPlaying || !window.currentStory) return false;
-  if (!_isNeuralEngine(_resolveActiveEngine())) return false;
+  if (!_isNeuralEngine(_resolveActiveEngine())) {
+    const speech = window.speechSynthesis;
+    if (!speech || (speech.speaking && !speech.paused) || speech.pending || _playInFlight > 0) return false;
+    if (speech.paused && speech.speaking && window.currentAudio?.onend) {
+      speech.resume();
+      return true;
+    }
+    _cancelDeviceSpeech();
+    playCurrentParagraph();
+    return true;
+  }
   if (window._pocketLiveSynthActive === true) return false;          // rendering this paragraph now
   if (_activePocketStream && !_activePocketStream.stopped) return false; // desktop streaming path
   const audio = window.currentAudio;
@@ -3023,7 +2913,7 @@ window.prefetchPocketVoiceAssets = prefetchPocketVoiceAssets;
 
 async function _ensurePocketBackendOptimizedForVoice(voiceName) {
   // Belt and braces with the call-site gates: this ends in
-  // ensurePocketVoiceLoaded(), so reaching it on a Kokoro session would load a
+  // ensurePocketVoiceLoaded(), so reaching it in Device Voice would load a
   // Pocket voice pack and post register_precompiled_voice to a worker that
   // cannot answer it. There is nothing here for another engine to calibrate.
   if (_resolveActiveEngine() !== 'pocket') return _pocketBackendRuntime;
@@ -3138,7 +3028,10 @@ window.ensurePocketBackendOptimized = _ensurePocketBackendOptimizedForVoice;
 // difference between a reload and a crash.
 async function _resetPocketEngineForBackend() {
   const hadWorkers = ttsWorkers.length > 0;
-  ttsWorkers.forEach((worker) => worker?.worker?.terminate());
+  ttsWorkers.forEach((worker) => {
+    worker?.stopStartup?.();
+    worker?.worker?.terminate();
+  });
   ttsWorkers = [];
   Object.values(ttsQueue).forEach((entry) => {
     try { entry.reject(new Error('Pocket backend reset')); } catch (_) {}
@@ -3699,6 +3592,7 @@ function _selectReadyPocketWorker() {
 
 async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, handlers = {}) {
   const id = ttsMsgId++;
+  let endWork;
   const pending = new Promise((resolve, reject) => {
     ttsQueue[id] = { resolve, reject, onSegment: handlers.onSegment || null };
   });
@@ -3715,12 +3609,10 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
   // Foreground zombie-worker detection stays fast while still scaling
   // adaptively for longer paragraphs on mobile WASM so long multi-sentence
   // paragraphs (80–140s on phone CPUs) are not prematurely killed by a static ceiling.
-  // A backgrounded/locked session gets a patient budget (10 min): synthesis
-  // can legitimately run several times slower once the OS deprioritizes a
-  // backgrounded tab/PWA. The budget is re-read live on every poll so a session
-  // that backgrounds mid-generation gets the patient budget.
+  // Recheck visibility on every poll so a render that loses the foreground has a shorter deadline.
   const FOREGROUND_TIMEOUT_MS = 60000;
-  const BACKGROUND_TIMEOUT_MS = 600000;
+  const BACKGROUND_TIMEOUT_MS = 25000;
+  const QUEUED_TIMEOUT_MS = 600000;
   const POLL_MS = 5000;
   const _words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
   const _chars = String(text || '').trim().length;
@@ -3758,10 +3650,14 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
         // quality guard's retry, which resets the engine -- and that tears down
         // the render the job was waiting behind.
         let started = false;
-        if (ttsQueue[id]) ttsQueue[id].onStarted = () => { started = true; start = Date.now(); };
+        if (ttsQueue[id]) ttsQueue[id].onStarted = () => {
+          started = true;
+          start = Date.now();
+          endWork = _narrationWorkBudget.start();
+        };
         const budgetMs = () => (started
           ? currentTimeoutMs()
-          : Math.max(currentTimeoutMs(), BACKGROUND_TIMEOUT_MS));
+          : (document.hidden ? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS));
         const check = () => {
           const now = Date.now();
           const sinceLastTick = now - lastTick;
@@ -3770,7 +3666,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
           // loop itself was suspended (OS/tab freeze), not that the worker is
           // slow — adjust start time so suspended time is not counted against
           // the budget.
-          if (sinceLastTick > POLL_MS + 10000) {
+          if (!document.hidden && sinceLastTick > POLL_MS + 10000) {
             console.log('[Timeout] System sleep or background suspension detected. Rescheduling worker timeout.');
             start += (sinceLastTick - POLL_MS);
             timerObj = setTimeout(check, POLL_MS);
@@ -3791,6 +3687,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
       }),
     ]);
   } finally {
+    endWork?.();
     if (timerObj) clearTimeout(timerObj);
     delete ttsQueue[id];
     if (workerObj) workerObj.activeTasks = Math.max(0, workerObj.activeTasks - 1);
@@ -3811,22 +3708,8 @@ function _recordPocketTtsCalibrationFromTelemetry(telemetry) {
 // Voice registration and backend calibration are POCKET-ONLY, and running them
 // for another engine is not merely wasteful -- it is fatal.
 //
-// ensurePocketVoiceLoaded() resolves whatever it is given through
-// resolvePocketAssetVoiceId(), which answers donald_malone_neutral for any id
-// it does not recognise. A Kokoro voice ('af_heart') is exactly such an id, so
-// every Kokoro paragraph downloaded a ~5-6 MB Pocket .safetensors and posted
-// register_precompiled_voice to a worker whose onmessage handles four types and
-// not that one. No ack ever came, the 60s registration timeout rejected, and
-// the caller saw a fatal quality failure -- twice, because generateChunk takes
-// one quality retry. Playback then stopped with "The neural engine couldn't
-// produce audio" and caching with "Neural engine failed".
-//
-// Kokoro fetches its own voices/{id}.bin inside generate(), so the correct
-// preparation for it is none: hand the worker the id the route already holds.
-// This is the same 'pocket'-means-neural slip the engine gates fixed, one layer
-// down, and it is gated on route.engine rather than a fresh
-// _resolveActiveEngine() call so the decision matches the route being run.
 async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, handlers = {}) {
+  const epoch = _pocketWorkEpoch;
   let workerVoice = route.voiceId;
   try {
     if (route.engine === 'pocket') {
@@ -3841,6 +3724,12 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
     // Select after all asynchronous voice/backend preparation. If two cache
     // loops arrive together, the first dispatch increments activeTasks before
     // the second selects, so work is actually distributed across the pool.
+    while (_canRunPocketWork(epoch)) {
+      const wait = _narrationWorkBudget.delay();
+      if (!wait) break;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    if (!_canRunPocketWork(epoch)) throw new Error('Pocket work stopped');
     const dispatchWorker = workerObj || _selectReadyPocketWorker();
     const result = await _runPocketWorkerGeneration(dispatchWorker, text, workerVoice, opts, handlers);
     const qualityStartedAt = performance.now();
@@ -3876,25 +3765,10 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
 }
 
 // Posted by both workers when a priority (playback) job preempts a cache job.
-// Must match pocket_worker.js / kokoro_worker.js and buffer_manager.js exactly.
+// Must match pocket_worker.js and buffer_manager.js exactly.
 const NARRATION_YIELD_MESSAGE = 'Narration cache yielded to playback';
 function _isNarrationYield(err) {
   return err?.message === NARRATION_YIELD_MESSAGE;
-}
-
-// Which engine actually produced a render, for the diagnostic log.
-//
-// Every neural synthesis was logged as "Pocket synth" whatever engine ran it,
-// because this file grew up Pocket-only and the label was never revisited when
-// Kokoro and Kitten arrived. That is not cosmetic: it is the field report
-// saying "Pocket TTS is slow" about a phone that resolved to Kokoro at startup
-// and has never loaded a Pocket model, and it is a Kokoro voice-loading failure
-// filed under "Pocket synth quality guard". Two separate investigations in one
-// day started from the wrong engine because of this line.
-function _synthEngineLabel() {
-  const engine = _resolveActiveEngine();
-  if (engine === 'kokoro') return 'Kokoro';
-  return 'Pocket';
 }
 
 function _logPocketQuality(level, message, attempt, extra = {}) {
@@ -3929,16 +3803,6 @@ async function _maybeRecyclePocketEngine() {
   }
   // POCKET ONLY. The drift this exists to clear is autoregressive: ONNX Runtime
   // state accumulating across frames until the voice starts hallucinating,
-  // reported at roughly paragraph 25-30. Kokoro is one forward pass with no KV
-  // cache -- which is exactly why the ORT arena guard Pocket needs was measured
-  // as a no-op there (592 vs 594 MB, 356.6 vs 354.7 MB) and left out -- and its
-  // memory is flat from paragraph 5 to 30. There is no accumulating state for a
-  // recycle to clear.
-  //
-  // Running it anyway cost every Kokoro device a full teardown, ORT re-import
-  // and 86 MB session rebuild once per 20 paragraphs, for nothing. It only
-  // started happening when Kokoro could first synthesize past its opening
-  // paragraph; before that no session ever survived to 20.
   if (_resolveActiveEngine() !== 'pocket') return false;
   window._pocketParagraphCount = (window._pocketParagraphCount || 0) + 1;
   const recycleEvery = _pocketBackendRuntime?.selectedBackend === 'webgpu' ? 60 : 20;
@@ -4001,13 +3865,15 @@ window.generateChunk = async function(text, voice, ctx = null) {
   await _maybeRecyclePocketEngine();
 
   window._pocketActiveSynthesis = (window._pocketActiveSynthesis || 0) + 1;
-  const canResetSharedEngine = () => (window._pocketActiveSynthesis || 0) <= 1;
+  const epoch = _pocketWorkEpoch;
+  const canResetSharedEngine = () => !document.hidden && _canRunPocketWork(epoch) && (window._pocketActiveSynthesis || 0) <= 1;
   window.setExperienceSuppressed?.(true, 'pocket-synthesis');
   window.setCinematicSynthesisSuppressed?.(true);
   try {
     const _t0 = performance.now();
     const route = _resolvePocketRoute(engine, voice, text, ctx);
     const first = await _generatePocketAttempt(null, text, route, 0);
+    if (!_canRunPocketWork(epoch)) return null;
     let accepted = first;
     let retryUsed = false;
     let keptBestEffort = false;
@@ -4016,37 +3882,13 @@ window.generateChunk = async function(text, voice, ctx = null) {
     // wall time on phones. Empty/fatal still fails the paragraph so the loop
     // can resurface the error instead of storing silence.
     const qualityRetryNeeded = shouldRetryPocketQuality(first.quality);
-    // Only Pocket can render this paragraph differently a second time.
-    //
-    // The retry chain re-rolls the noise seed and cools the temperature, and
-    // Kokoro reads NEITHER -- their workers take speed, expressive and
-    // the pronunciation overrides, all identical across attempts. They are one
-    // deterministic forward pass, so a re-render of the same text in the same
-    // voice returns the same samples, and a guard verdict about that audio
-    // ("repeated speech", "pitch shift", "clipping") is guaranteed to repeat.
-    //
-    // The cost was not small. Up to POCKET_MAX_QUALITY_RETRIES further renders
-    // of byte-identical audio, and the first of them tears down and rebuilds an
-    // 86 MB ONNX session first -- about 7 seconds on the iPhone 13 Pro Max whose
-    // paragraphs already take 20-100s.
-    //
-    // A retry still earns its place when the FIRST attempt produced no audio to
-    // judge: an error, a timeout, a backend reset mid-render. That is a broken
-    // attempt rather than a verdict, and a fresh worker really can fix it.
-    const deterministicEngine = _isStyleTts2Engine(route.engine);
-    const hadNothingToJudge = Boolean(first.error) || !(first.result?.audio?.length > 0);
-    const retryCouldDiffer = !deterministicEngine || hadNothingToJudge;
-    if (qualityRetryNeeded && !retryCouldDiffer) {
-      _logPocketQuality('INFO', `${_synthEngineLabel()} synth quality guard kept the first render (a retry renders identical audio)`,
-        first, { retryUsed: false });
-    }
-    const allowQualityRetry = qualityRetryNeeded && retryCouldDiffer && canResetSharedEngine();
+    const allowQualityRetry = qualityRetryNeeded && canResetSharedEngine();
     if (allowQualityRetry) {
       // Re-render once with clean worker state at lower temperature.
       const throughputRetry = _isPocketThroughputCache();
       _logPocketQuality('WARN', throughputRetry
-        ? `${_synthEngineLabel()} synth quality guard retrying failed cache paragraph`
-        : `${_synthEngineLabel()} synth quality guard retrying with clean worker session`, first, { retryUsed: false });
+        ? `Pocket synth quality guard retrying failed cache paragraph`
+        : `Pocket synth quality guard retrying with clean worker session`, first, { retryUsed: false });
       const isTimeoutFailure = (first.quality?.reasons || []).some((r) => /timeout/i.test(String(r || '')));
       if (!throughputRetry || isTimeoutFailure) {
         window._pocketParagraphCount = 0;
@@ -4055,24 +3897,9 @@ window.generateChunk = async function(text, voice, ctx = null) {
           await _loadPocketEngine();
         } catch (_) {}
       }
-      // The reload above starts whatever engine is active NOW, which is not
-      // necessarily the one the route was built for: the commonest way to reach
-      // this retry is the reader switching engines mid-cache, which fails the
-      // in-flight paragraph with "Pocket backend reset". Replaying the old route
-      // then sent a Kitten voice id to a freshly built Pocket worker, which
-      // answered "Unknown built-in voice: expr-voice-3-f" and lost the paragraph.
-      //
-      // A retry across an engine change is a different request, at a different
-      // voice, under a different cache key. Re-resolve it.
       const retryEngine = _resolveActiveEngine();
-      const retryRoute = retryEngine === route.engine
-        ? route
-        : _resolvePocketRoute(retryEngine, _defaultVoiceForEngine(retryEngine), text, ctx);
-      if (retryRoute !== route) {
-        window.Diagnostics?.log('INFO', 'Quality-guard retry re-routed after an engine change', {
-          from: route.engine, to: retryEngine, fromVoice: route.voiceId, toVoice: retryRoute.voiceId,
-        });
-      }
+      if (!_isNeuralEngine(retryEngine)) return null;
+      const retryRoute = route;
       // Escalating retries, then best-effort.
       //
       // This used to be a single retry that returned null when it also failed,
@@ -4093,7 +3920,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
         attempts.push(attempt);
         retryUsed = true;
         if (!attempt.quality.fatal) break;
-        _logPocketQuality('WARN', `${_synthEngineLabel()} synth quality guard attempt ${level + 1} rejected`, attempt, {
+        _logPocketQuality('WARN', `Pocket synth quality guard attempt ${level + 1} rejected`, attempt, {
           retryUsed: true,
           firstReason: first.quality.reasons.join(', '),
         });
@@ -4109,7 +3936,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
         accepted = clean;
       } else {
         const best = _leastBadPocketAttempt(attempts);
-        _logPocketQuality('ERROR', `${_synthEngineLabel()} synth quality guard rejected every attempt; keeping the least-bad render`, best, {
+        _logPocketQuality('ERROR', `Pocket synth quality guard rejected every attempt; keeping the least-bad render`, best, {
           retryUsed: true,
           attempts: attempts.length,
           firstReason: first.quality.reasons.join(', '),
@@ -4131,7 +3958,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
       const reason = _isPocketThroughputCache()
         ? 'no retry in throughput mode'
         : 'shared engine is serving another synthesis';
-      _logPocketQuality('ERROR', `${_synthEngineLabel()} synth quality guard rejected paragraph (${reason})`, first, { retryUsed: false });
+      _logPocketQuality('ERROR', `Pocket synth quality guard rejected paragraph (${reason})`, first, { retryUsed: false });
       if (_isProsodyArtifact(first)) _recordProsodyOutcome(false);
       window._lastPocketQualityFailure = {
         text,
@@ -4140,7 +3967,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
       };
       return null;
     } else if (!first.quality.ok) {
-      _logPocketQuality('WARN', `${_synthEngineLabel()} synth accepted with a soft quality warning`, first, { retryUsed: false });
+      _logPocketQuality('WARN', `Pocket synth accepted with a soft quality warning`, first, { retryUsed: false });
     } else {
       _recordProsodyOutcome(true);
     }
@@ -4168,7 +3995,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
     _recordPocketTtsCalibrationFromTelemetry(synthTelemetry);
     if (window.Diagnostics) {
       window.Diagnostics.log(_ms > 8000 ? 'WARN' : 'INFO',
-        `${_synthEngineLabel()} synth ${_ms}ms${retryUsed ? ' (quality retry)' : ''}${synthTelemetry.throughputMode ? ' (cache throughput)' : ''}`,
+        `Pocket synth ${_ms}ms${retryUsed ? ' (quality retry)' : ''}${synthTelemetry.throughputMode ? ' (cache throughput)' : ''}`,
         synthTelemetry);
     }
 
@@ -4177,7 +4004,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
     const wav = _encodeWAV(accepted.result.audio, accepted.result.sampleRate || 24000, {
       fadeInSec: _onsetFadeSecFor(route.voiceId),
     });
-    window.Diagnostics?.log('INFO', `${_synthEngineLabel()} WAV encoded`, { wavEncodingMs: Math.round(performance.now() - wavStartedAt), bytes: wav.size });
+    window.Diagnostics?.log('INFO', `Pocket WAV encoded`, { wavEncodingMs: Math.round(performance.now() - wavStartedAt), bytes: wav.size });
     // A render we only kept because every attempt failed is good enough to PLAY
     // — the story stays complete — but it must not be written to the cache, or
     // the defect becomes permanent for that paragraph and the reader hears it
@@ -4384,9 +4211,6 @@ async function _playCurrentParagraphNow() {
   const voice = _effectiveVoiceForEngine(engine);
 
   try {
-    // THE playback dispatch. Testing for the literal 'pocket' sent every Kokoro
-    // paragraph down the Web Speech branch — the engine was loaded and the OS
-    // voice spoke instead, which is what "Kokoro is using device voices" was.
     if (_isNeuralEngine(engine)) {
       await _playGeneratedAudio(text, story.title, window.currentChapterIndex, window.currentParagraphIndex, voice);
     } else {
@@ -4396,19 +4220,6 @@ async function _playCurrentParagraphNow() {
     console.error('Playback error:', e);
     pausePlayback();
   }
-}
-
-// Kokoro on a desktop. recommendedWasmThreadCount answers 2 for every desktop,
-// which suits Pocket (its WebGPU backend does the heavy part, and its WASM
-// thread count is then calibrated). Kokoro is WASM only and never calibrated,
-// so on a 16-core desktop it rendered on two threads at about the speed of
-// speech: the render-ahead could not get ahead. Four threads on a machine with
-// eight or more logical cores; phones, tablets and small machines are unchanged.
-function _styleTts2ThreadCount(recommended, settings = {}) {
-  const base = Math.max(1, Number(recommended) || 1);
-  if (window.crossOriginIsolated !== true || settings.lowMemoryMode === true) return base;
-  if (isMobileLikePlatform(navigator.userAgent || '') || (navigator.maxTouchPoints || 0) > 1) return base;
-  return Number(navigator.hardwareConcurrency || 0) >= 8 ? Math.max(base, 4) : base;
 }
 
 let _premiumAudio = window.__pocketMobileMediaElement || null;
@@ -4656,11 +4467,6 @@ async function _ensurePlaybackLookahead() {
   let interrupted = false;
   try {
     // Must be the RESOLVED engine, not the literal. Pinned to 'pocket' this
-    // rewrote every Kokoro voice into a Pocket emotion asset, read and wrote
-    // cache keys under engine 'pocket' with the Pocket prosody tag while
-    // playback reads 'kokoro' with an empty tag -- so every slot was a
-    // guaranteed miss, and each miss then committed the worker to a synthesis
-    // that could not succeed.
     const engine = _resolveActiveEngine();
     const title = story.title;
     const storyRef = story.storyKey || window.getStoryStableKey?.(story) || title;
@@ -4804,7 +4610,7 @@ let _runwayPromise = null;
 let _runwayPromiseKey = null;
 export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {}) {
   const ctx = _runwayContext();
-  if (!ctx) return Promise.resolve(null);
+  if (!ctx || document.hidden) return Promise.resolve(null);
   const wanted = `${ctx.key}::${target}`;
   if (_runwayPromise && _runwayPromiseKey === wanted) return _runwayPromise;
   const gen = ++_runwayGen;
@@ -4895,6 +4701,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   let streamedPlayback = false;
 
   if (!audioBlob) {
+    if (document.hidden && !window.isPlaying) return;
     _cacheHit = false;
     window._playPriority = true;
     window._pocketLiveSynthActive = true;
@@ -4905,11 +4712,6 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     let stream = null;
     try {
       if (engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
-      // Segment streaming is a Pocket capability: it is autoregressive, so it
-      // can hand back audio while it is still generating. Kokoro is one forward
-      // pass and returns the whole utterance at once, so a stream would collect
-      // zero segments and be torn down again -- an AudioWorklet built and
-      // discarded on every paragraph for nothing.
       if (engine === 'pocket' && !_preferDirectMobileMediaPlayback()) {
         try {
           stream = await _createPocketPcmStream(() => {
@@ -4989,6 +4791,10 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     // less well and total silence one paragraph into the story.
     if (window._pocketNeuralEngineUnavailable === true && window.isPlaying) {
       await _playWebSpeech(text);
+      return;
+    }
+    if (document.hidden) {
+      _stopStalledPlayback();
       return;
     }
     console.warn('No audio blob for this paragraph — stopping playback to avoid skip-loop.');
@@ -5084,45 +4890,66 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   }
 }
 
+function _cancelDeviceSpeech() {
+  clearTimeout(_deviceSpeechTimer);
+  _deviceSpeechTimer = null;
+  if (typeof SpeechSynthesisUtterance === 'undefined' || !(window.currentAudio instanceof SpeechSynthesisUtterance)) return;
+  const utterance = window.currentAudio;
+  utterance.onstart = utterance.onboundary = utterance.onend = utterance.onerror = null;
+  window.currentAudio = null;
+  window.speechSynthesis?.cancel();
+}
+
 async function _playWebSpeech(text) {
-  if (!('speechSynthesis' in window)) {
-    ui.notify('This browser has no built-in speech engine. Switch to a Pocket voice in Settings.', 6000);
+  const speech = window.speechSynthesis;
+  if (!speech || typeof SpeechSynthesisUtterance === 'undefined') {
+    ui.notify('This browser has no built-in speech engine. Switch to Pocket in Settings.', 6000);
     pausePlayback();
     return;
   }
-
-  // Resume if already paused
-  if (window.speechSynthesis.paused && window.currentAudio instanceof SpeechSynthesisUtterance) {
-    window.speechSynthesis.resume();
-    return;
-  }
-
-  window.speechSynthesis.cancel();
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (_) {}
+  _stopKeepAliveAudio();
+  _cancelDeviceSpeech();
+  if (speech.paused) speech.resume();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.rate = getEffectivePlaybackRate();
-  const voices = window.speechSynthesis.getVoices();
   const preferredName = _savedVoiceForEngine('webspeech');
-  let picked = voices.find(v => v.name === preferredName) || voices.find(v => v.lang.startsWith('en'));
+  const preferred = preferredName && speech.getVoices().find((voice) => voice.name === preferredName);
+  if (preferred) utterance.voice = preferred;
 
-  if (picked) utterance.voice = picked;
-
+  const armWatchdog = (remainingChars) => {
+    clearTimeout(_deviceSpeechTimer);
+    const allowance = Math.max(25000, 12000 + remainingChars * 250 / Math.max(0.5, utterance.rate));
+    _deviceSpeechTimer = setTimeout(() => {
+      if (window.currentAudio === utterance) _stopStalledPlayback();
+    }, allowance);
+  };
+  utterance.onstart = () => armWatchdog(text.length);
+  utterance.onboundary = (event) => armWatchdog(Math.max(0, text.length - event.charIndex));
   utterance.onend = () => {
+    if (window.currentAudio !== utterance) return;
+    clearTimeout(_deviceSpeechTimer);
+    window.currentAudio = null;
     if (window.isPlaying) _handleParagraphEnd();
   };
-
-  utterance.onerror = (e) => {
-    if (e.error !== 'canceled' && window.isPlaying) {
-      window.pausePlayback();
-      ui.say('Speech synthesis failed. Playback paused.', 5000);
+  utterance.onerror = (event) => {
+    if (window.currentAudio !== utterance || !window.isPlaying) return;
+    if (document.hidden || event.error === 'canceled' || event.error === 'interrupted') {
+      _stopStalledPlayback();
+      return;
     }
+    pausePlayback();
+    ui.say('Device Voice could not read this paragraph. Tap Play to try again.', 5000);
   };
 
   window.currentAudio = utterance;
-  window.speechSynthesis.speak(utterance);
+  armWatchdog(0);
+  speech.speak(utterance);
 }
 
 export function pausePlayback() {
   window.isPlaying = false;
+  _clearBackgroundPlaybackCheck();
   _updatePlayButton(false);
   if (typeof window._setControlsLocked === 'function') window._setControlsLocked(false);
   stopBgKeepAlive(); // stop keep-alive when not actively playing
@@ -5132,8 +4959,8 @@ export function pausePlayback() {
 
   if (window.currentAudio instanceof HTMLAudioElement) {
     window.currentAudio.pause();
-  } else if ('speechSynthesis' in window && window.currentAudio instanceof SpeechSynthesisUtterance) {
-    window.speechSynthesis.pause();
+  } else {
+    _cancelDeviceSpeech();
   }
   // Reclaim the resident TTS models if the user stays paused (skipped while a
   // background cache job is running — that path manages its own workers).
@@ -5169,6 +4996,7 @@ async function _resumePausedPocketAudio() {
 // old clip — without this each jump leaks one ObjectURL. Also nulls WebSpeech
 // utterances so _playWebSpeech speaks the new text instead of resuming the old.
 function _releaseCurrentAudio() {
+  _cancelDeviceSpeech();
   // Any manual jump invalidates the preloaded next paragraph. The key check in
   // _takePreloadedParagraph would already refuse a stale entry, so this is about
   // not holding a decoded blob for audio the reader has skipped past.
@@ -5553,220 +5381,44 @@ window.getEffectivePlaybackRate = getEffectivePlaybackRate;
 // narration runtime through the deferred shim, which is the cost the engine
 // select was moved out of this module to avoid.
 
-// Which option the merged control is showing. 'pocket' and 'kokoro' both
-// collapse to the neural engine internally, so the raw setting cannot round-trip
-// the user's choice on its own.
-let _selectedVoiceEngineControlValue = null;
-
-// 'pocket' and 'kokoro' are both the NEURAL path. Every gate below used to test
-// for the literal 'pocket', which on a Kokoro device meant generation returned
-// null and the caller fell back to the device voice — the engine was selected,
-// listed, and never actually asked to speak.
-function _isNeuralEngine(engine) {
-  // Every gate that guards the narration path reads this; an engine missing
-  // from it looks like a device-speech engine to all of them.
-  return engine === 'pocket' || engine === 'kokoro';
-}
-
-function _defaultVoiceForEngine(engine) {
-  if (engine === 'kokoro') {
-    const saved = window.userProfile?.settings?.kokoroVoice;
-    return isKokoroVoice(saved) ? saved : KOKORO_DEFAULT_VOICE;
-  }
-  return engine === 'pocket' ? POCKET_DEFAULT_VOICE : '';
-}
-
-// Story narration presets store a voice id that used to be ignored at play
-// time (only emotion/speed/pronunciations applied). Prefer that id when it
-// belongs to the active engine; otherwise fall through to the playbar.
-// The reader's saved choice for an engine. Read from settings rather than from
-// a <select>: every voice control writes these keys (onVoiceSelectionChange),
-// and a core that asks the DOM cannot run under a UI that has no such element.
 function _savedVoiceForEngine(engine) {
   const settings = window.userProfile?.settings || {};
-  if (engine === 'kokoro') return String(settings.kokoroVoice || '');
   if (engine === 'pocket') return String(settings.pocketVoice || '');
   return String(settings.webVoice || '');
 }
 window._savedVoiceForEngine = _savedVoiceForEngine;
 
 function _effectiveVoiceForEngine(engine) {
-  const presetVoice = window.currentStory?.narrationPreset?.voice;
-  const requested = (presetVoice && String(presetVoice).trim())
-    || _savedVoiceForEngine(engine)
-    || _defaultVoiceForEngine(engine);
-  if (typeof window.resolveVoiceForEngine === 'function') {
-    return window.resolveVoiceForEngine(engine, requested);
-  }
-  if (voicesForEngine(engine).length) {
-    return coerceVoiceForEngine(engine, requested);
-  }
-  return requested || _defaultVoiceForEngine(engine);
+  const saved = _savedVoiceForEngine(engine);
+  if (engine !== 'pocket') return saved;
+  return String(window.currentStory?.narrationPreset?.voice || saved || POCKET_DEFAULT_VOICE).trim();
 }
 window._effectiveVoiceForEngine = _effectiveVoiceForEngine;
 
-function _voiceEngineControlValue() {
-  // settings.voiceEngine is 'pocket' for Kokoro AND Pocket TTS.
-  // The control value is the override (or 'auto') so a Kokoro device is not
-  // shown — or persisted — as Pocket TTS.
-  if (window.userProfile?.settings?.voiceEngine === 'webspeech') return 'webspeech';
-  return readNarrationEngineOverride(localStorage) || 'auto';
-}
-
-export function switchReaderVoiceEngine(engineVal, silent = false) {
-  if (!engineVal) {
-    engineVal = _voiceEngineControlValue();
-  }
-  // The single Voice Engine control now carries the neural choice too, because
-  // a separate "Narration engine" select said an overlapping thing and left the
-  // reader guessing which one won. 'auto' / 'kokoro' are UI values: they run
-  // the neural path, and which model that means is the narration override.
-  // 'kitten' is a retired value a stale control or profile can still send; it
-  // means "the lighter neural engine", which is Kokoro now.
-  if (engineVal === 'kitten') engineVal = 'kokoro';
-  if (engineVal === 'auto' || engineVal === 'kokoro' || engineVal === 'pocket') {
-    writeNarrationEngineOverride(localStorage, engineVal === 'auto' ? null : engineVal);
-    // Asking for a neural engine is asking to try it again, so lift the
-    // session-only 'this engine could not load' flag rather than resolving
-    // straight back to the device voice and looking like the control is dead.
-    window._pocketNeuralEngineUnavailable = false;
-    // Same reasoning for the automatic tier step-down: an explicit choice must
-    // beat it, or the control looks dead to the one reader who disagreed with
-    // it. Clearing the failed set means the chosen engine gets a real retry.
-    //
-    // Gated on `silent` because this function is ALSO the plumbing:
-    // refreshVoiceSelectorForEngine calls it with silent=true just to rebuild
-    // the voice list. Clearing unconditionally made the degrade path undo
-    // itself -- it set the override, refreshed the selector to match, and that
-    // refresh re-entered here and wiped the override it had just set. The
-    // step-down looked like it worked (the notice fired) and changed nothing.
-    if (!silent) {
-      window._pocketRuntimeEngineOverride = null;
-      window._failedNarrationEngines?.clear?.();
-    }
-    // Swapping the model set invalidates the running worker and its voice
-    // registry; it is rebuilt on the next request.
-    try { _resetPocketEngineForBackend(); } catch (_) {}
-    _selectedVoiceEngineControlValue = engineVal;
-    engineVal = 'pocket';
-  } else if (engineVal === 'webspeech') {
-    _selectedVoiceEngineControlValue = 'webspeech';
-  }
-  if (engineVal !== 'pocket' && engineVal !== 'webspeech') engineVal = 'pocket';
-  const controlValue = _selectedVoiceEngineControlValue || engineVal;
-  if (window.__prLegacyShell && !document.getElementById('voice-selector')) {
-    // Retry with the UI value, not the collapsed 'pocket' neural flag.
-    // Passing the collapsed value wrote a Pocket override and a Kitten
-    // selection then vanished on the next tick.
-    setTimeout(() => switchReaderVoiceEngine(controlValue, silent), 50);
-    return;
-  }
-
+export function switchReaderVoiceEngine(engine, silent = false) {
+  const control = migrateNarrationEngine(engine) || 'auto';
   if (window.isPlaying && !silent) {
-    ui.say("Please pause the story first before changing the voice engine.", 4000);
-    const prev = _voiceEngineControlValue();
-    const globalSel = document.getElementById('voice-engine-select');
-    if (globalSel) globalSel.value = prev;
-    const playbarSel = document.getElementById('reader-engine-select');
-    if (playbarSel) playbarSel.value = prev;
+    ui.say('Please pause the story first before changing the voice engine.', 4000);
+    refreshVoiceSelectorForEngine();
     return;
   }
 
   pausePlayback();
   if (!window.userProfile) window.userProfile = {};
   if (!window.userProfile.settings) window.userProfile.settings = {};
-  window.userProfile.settings.voiceEngine = engineVal;
-
-  const globalSel = document.getElementById('voice-engine-select');
-  if (globalSel) globalSel.value = controlValue;
-  const playbarSel = document.getElementById('reader-engine-select');
-  if (playbarSel) playbarSel.value = controlValue;
-  try { ui.engineControlsChanged(); } catch (_) {}
-
-  const voiceSelector = document.getElementById('voice-selector');
-  const neuralEngine = engineVal === 'pocket' ? _resolveActiveEngine() : engineVal;
-  if (voiceSelector) {
-    const neuralVoices = voicesForEngine(neuralEngine);
-    if (neuralVoices.length) {
-      const savedKey = 'kokoroVoice';
-      const chosen = coerceVoiceForEngine(neuralEngine, window.userProfile?.settings?.[savedKey]);
-      const byGender = (gender) => neuralVoices.filter((voice) => voice.gender === gender)
-        .map((voice) => `<option value="${voice.id}"${voice.id === chosen ? ' selected' : ''}>`
-          + `${voice.label}${voice.grade ? ` (${voice.grade})` : ''}</option>`).join('');
-      voiceSelector.innerHTML =
-        `<optgroup label="Female voices">${byGender('female')}</optgroup>`
-        + `<optgroup label="Male voices">${byGender('male')}</optgroup>`;
-      voiceSelector.value = chosen;
-      if (window.userProfile?.settings) window.userProfile.settings[savedKey] = chosen;
-    } else if (engineVal === 'pocket') {
-      let savedVoice = window.userProfile?.settings?.pocketVoice || POCKET_DEFAULT_VOICE;
-      if (typeof window.renderPocketVoiceOptions === 'function') {
-        savedVoice = window.renderPocketVoiceOptions(voiceSelector, savedVoice);
-      } else {
-        // Label derived, never written out. This line said "Donald Malone -
-        // American, Midwestern (Recommended)" against a value of POCKET_DEFAULT_VOICE
-        // long after that voice was retired, so the fallback picker named one
-        // narrator while a different one spoke.
-        const fallbackLabel = window.getPocketVoiceLabel?.(POCKET_DEFAULT_VOICE) || POCKET_DEFAULT_VOICE;
-        voiceSelector.innerHTML = `<option value="${POCKET_DEFAULT_VOICE}">${fallbackLabel}</option>`;
-        voiceSelector.value = POCKET_DEFAULT_VOICE;
-        savedVoice = POCKET_DEFAULT_VOICE;
-      }
-      window.userProfile.settings.pocketVoice = savedVoice;
-    } else if (engineVal === 'webspeech' && 'speechSynthesis' in window) {
-      const voices = window.speechSynthesis.getVoices();
-      if (voices.length === 0) {
-        window.speechSynthesis.onvoiceschanged = () => {
-          _populateWebSpeechVoices(voiceSelector, window.speechSynthesis.getVoices());
-        };
-      } else {
-        _populateWebSpeechVoices(voiceSelector, voices);
-      }
-    }
-  }
-
-  if (!silent) {
-    // Mark that the user explicitly chose this engine so auto-detection
-    // never overrides their deliberate choice in future sessions.
-    window.userProfile.settings._engineManuallySet = true;
-    if (typeof window.saveLocalData === 'function') window.saveLocalData();
-    {
-      ui.companion('virtue_bubble_wink');
-      let label = engineVal === 'pocket' ? 'Pocket TTS' : 'Device';
-      ui.say(`Switched to ${label} voice. Well? How do I sound?`, 4000);
-    }
-  }
-
-  if (!silent) {
-    ui.say("Voice engine changed. Recaching audio... Playback will unlock as soon as the starting buffer is ready.", 5000);
-    if (engineVal === 'pocket') {
-      if (typeof window.startCaching === 'function') window.startCaching('Normal');
-      else if (window.BufferManager) window.BufferManager.start();
-    }
-  }
+  window.userProfile.settings.voiceEngine = control === 'webspeech' ? 'webspeech' : 'pocket';
+  window.userProfile.settings._engineManuallySet = control !== 'auto';
+  writeNarrationEngineOverride(localStorage, control);
+  window._pocketNeuralEngineUnavailable = false;
+  _releaseCurrentAudio();
+  cancelNarrationRunway();
+  window.saveLocalData?.();
+  refreshVoiceSelectorForEngine();
+  if (control === 'webspeech') _stopPocketNarrationWork();
+  if (!silent) ui.say(control === 'webspeech' ? 'Switched to Device Voice.' : 'Switched to Pocket narration.', 4000);
 }
 
 window.onVoiceSelectionChange = function(newVoice, options = {}) {
-  // Kokoro voices are a separate namespace stored under their own setting.
-  // Falling through to the Pocket path would canonicalise a Kokoro id against
-  // the Pocket voice list and quietly rewrite it to donald_malone.
-  const neuralEngine = isKokoroVoice(newVoice) ? 'kokoro' : null;
-  if (neuralEngine) {
-    const savedKey = 'kokoroVoice';
-    const label = 'Kokoro';
-    if (window.isPlaying) {
-      ui.say('Please pause the story first before changing the voice.', 4000);
-      const sel = document.getElementById('voice-selector');
-      if (sel) sel.value = coerceVoiceForEngine(neuralEngine, window.userProfile?.settings?.[savedKey]);
-      return;
-    }
-    if (!window.userProfile) window.userProfile = {};
-    if (!window.userProfile.settings) window.userProfile.settings = {};
-    window.userProfile.settings[savedKey] = newVoice;
-    window.saveLocalData?.();
-    ui.notify(`${label} voice updated.`);
-    return;
-  }
   if (window.isPlaying) {
     ui.say("Please pause the story first before changing the voice.", 4000);
     const engine = window.userProfile?.settings?.voiceEngine || 'pocket';
@@ -5828,14 +5480,21 @@ window.onVoiceSelectionChange = function(newVoice, options = {}) {
 };
 window.switchReaderVoiceEngine = switchReaderVoiceEngine;
 
-// The voice list was only ever built inside switchReaderVoiceEngine, so it was
-// populated when the engine CHANGED and never when a story was simply opened in
-// a session that was already on Kokoro — which is why the reader showed an empty
-// voice dropdown. Re-running the same engine resolution on story load fixes it
-// without duplicating the list-building logic.
-window.refreshVoiceSelectorForEngine = function refreshVoiceSelectorForEngine() {
-  try { switchReaderVoiceEngine(_voiceEngineControlValue(), true); } catch (_) {}
-};
+function refreshVoiceSelectorForEngine() {
+  const engine = _resolveActiveEngine();
+  for (const id of ['voice-engine-select', 'reader-engine-select']) {
+    const select = document.getElementById(id);
+    if (select) select.value = engine;
+  }
+  const selector = document.getElementById('voice-selector');
+  if (selector && engine === 'pocket') {
+    window.renderPocketVoiceOptions?.(selector, _savedVoiceForEngine(engine));
+  } else if (selector && window.speechSynthesis) {
+    _populateWebSpeechVoices(selector, window.speechSynthesis.getVoices());
+  }
+  ui.engineControlsChanged();
+}
+window.refreshVoiceSelectorForEngine = refreshVoiceSelectorForEngine;
 
 function _populateWebSpeechVoices(selectEl, voices) {
   const englishVoices = voices.filter(v => v.lang.startsWith('en'));

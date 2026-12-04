@@ -63,10 +63,6 @@ Notable license-sensitive items:
   use and derivative works are permitted with attribution and an indication of
   changes; the ONNX, INT8 and FP16 exports served from the asset bucket are
   such derivatives. See ATTRIBUTIONS.md.
-- Kokoro-82M, the lighter neural narration engine, is Apache-2.0
-  (hexgrad/Kokoro-82M; ONNX build onnx-community/Kokoro-82M-v1.0-ONNX). It is
-  a StyleTTS2 model finetuned from yl4579/StyleTTS2-LJSpeech. See
-  ATTRIBUTIONS.md.
 - The shipped Pocket voice catalog is six Kyutai Pocket TTS ready-made voices
   for `english_2026-10`: Alba, Mary, Eve, Charles, George, and Paul. Alba is
   CC BY 4.0 (Alba MacKenna). The other five are CC BY 4.0 enhanced references

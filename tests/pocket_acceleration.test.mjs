@@ -155,7 +155,7 @@ test('mobile auto defaults to threaded WASM; WebGPU remains Settings opt-in', as
   assert.match(audio, /wasmReferenceRtf: _pocketBackendRuntime\.wasmReferenceRtf/);
   // Full ?v= form on purpose: a bare version string is invisible to
   // check_module_versions.mjs, so this pin silently rotted past a bump.
-  assert.match(audio, /pocket_worker\.js\?v=pocket-worker-v149/);
+  assert.match(audio, /pocket_worker\.js\?v=pocket-worker-v157/);
   assert.match(worker, /wasmReferenceRtf/);
   assert.match(worker, /releaseAllSessions/);
   assert.match(worker, /wasm_rtf_sample/);
@@ -224,7 +224,7 @@ test('interrupted cache jobs checkpoint locally and only restore on foreground',
   assert.doesNotMatch(buffer, /startPrecacheQueue/);
   assert.match(buffer, /window\.addEventListener\('pagehide'/);
   assert.match(buffer, /document\.visibilityState === 'visible'/);
-  assert.match(buffer, /navigator\.wakeLock\.request\('screen'\)/);
+  assert.doesNotMatch(buffer, /navigator\.wakeLock\.request\('screen'\)/);
 });
 
 test('story menu close handler is initialized before subscription markup', async () => {

@@ -118,13 +118,12 @@ test('a slow link is reported rather than looking like a hang', async () => {
     source.indexOf('export async function runPocketDeviceDiagnostics'),
   );
   const sizes = Object.fromEntries(
-    [...fn.matchAll(/(kokoro|pocket): (\d+)/g)].map((m) => [m[1], Number(m[2])]),
+    [...fn.matchAll(/(pocket): (\d+)/g)].map((m) => [m[1], Number(m[2])]),
   );
-  assert.equal(sizes.kokoro, 86, 'the model this was reported against');
-  assert.ok(sizes.kokoro < sizes.pocket);
+  assert.equal(sizes.pocket, 120);
   // megabytes * 8 / mbps, in seconds.
   assert.match(fn, /\(megabytes \* 8\) \/ mbps/);
-  assert.equal(Math.round((sizes.kokoro * 8) / 1.7), 405, 'about seven minutes at 1.7 Mbps');
+  assert.equal(Math.round((sizes.pocket * 8) / 1.7), 565, 'about nine minutes at 1.7 Mbps');
 
   // Only surfaced when it is long enough to be mistaken for a stall.
   const label = source.slice(source.indexOf('const seconds = estimateModelDownloadSeconds'), source.indexOf('${download}`'));
@@ -133,50 +132,6 @@ test('a slow link is reported rather than looking like a hang', async () => {
 });
 
 // ── An iPhone 13 told it was running one thread ─────────────────────────────
-
-test('the StyleTTS2 plan publishes its thread count to the runtime object', async () => {
-  // Reported from an iPhone 13: "Slow 1-thread mode (isolation off)" on a device
-  // that runs two performance-core threads -- and which the catalogue has just
-  // moved to Kitten, i.e. onto the StyleTTS2 path where this goes wrong.
-  //
-  // _pocketBackendRuntime.threadCount is only written by
-  // _preparePocketBackendPlan, and that planner is deliberately skipped for
-  // Kokoro and Kitten. The stub that replaces it computes the real count and
-  // hands it to the worker, but never wrote it back -- so the runtime object
-  // kept the 1 from its own declaration, and every user-facing surface reads
-  // the runtime object.
-  const source = await read('public/assets/js/audio_core.js');
-  assert.match(source, /^ {2}threadCount: 1,$/m, 'the declared default this used to be stuck on');
-
-  const load = source.slice(
-    source.indexOf('const backendPlan = _isStyleTts2Engine(engine)'),
-    source.indexOf('const ENGINE_LOAD_LABELS'),
-  );
-  assert.match(load, /if \(_isStyleTts2Engine\(engine\)\) \{\s*\n\s*Object\.assign\(_pocketBackendRuntime, \{/);
-  assert.match(load, /threadCount: backendPlan\.threadCount,/);
-});
-
-test('the worker\'s own thread count is believed over the plan\'s intention', async () => {
-  // Both StyleTTS2 workers report ort.env.wasm.numThreads in init_done
-  // telemetry -- with a comment recording that this same bug was fixed once
-  // INSIDE the worker. The main thread merged telemetry on 'backend_selected'
-  // and 'backend_status', which is what Pocket sends, and ignored it on
-  // 'init_done', which is what StyleTTS2 sends.
-  for (const file of ['public/assets/js/kokoro_worker.js']) {
-    const worker = await read(file);
-    assert.match(worker, /threads: ort\?\.env\?\.wasm\?\.numThreads \|\| 1,/, `${file} reports its real count`);
-  }
-  const source = await read('public/assets/js/audio_core.js');
-  const branch = source.slice(
-    source.indexOf("} else if (data.type === 'init_done' || data.type === 'ready'"),
-    source.indexOf('if (!workerObj.ready) {'),
-  );
-  assert.match(branch, /data\.telemetry && typeof data\.telemetry === 'object'/);
-  assert.match(branch, /threadCount: Number\(telemetry\.threads \|\| _pocketBackendRuntime\.threadCount \|\| 1\)/);
-  // Pocket posts init_done with no telemetry at all, so this is a no-op there.
-  const pocket = await read('public/assets/js/pocket_worker.js');
-  assert.match(pocket, /postMessage\(\{ type: 'init_done' \}\);/);
-});
 
 test('the runtime label stops blaming isolation for a thread count', async () => {
   // `!isolated || threads <= 1` printed "(isolation off)" whenever EITHER was
@@ -287,8 +242,8 @@ test('a supported phone gets Pocket, and steps down only after losing the page r
   }).engine;
   assert.equal(choose(0), 'pocket');
   assert.equal(choose(policy.POCKET_LIGHT_AFTER_LOST_LOADS), 'pocket', 'lighter models first');
-  assert.equal(choose(policy.POCKET_GIVE_UP_AFTER_LOST_LOADS), 'kokoro');
-  assert.equal(choose(0, { lowMemoryMode: true }), 'kokoro');
+  assert.equal(choose(policy.POCKET_GIVE_UP_AFTER_LOST_LOADS), 'webspeech');
+  assert.equal(choose(0, { lowMemoryMode: true }), 'webspeech');
   assert.equal(policy.readLostPocketLoads(null), 0);
 });
 

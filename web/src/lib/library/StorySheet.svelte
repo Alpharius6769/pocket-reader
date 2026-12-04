@@ -11,6 +11,7 @@
   import { bridge, type StoryKey } from '../core';
   import { attempt, openStory } from '../actions';
   import { library } from '../stores/library';
+  import { player } from '../stores/player';
   import { closeSheet, say, toast } from '../stores/ui';
   import { listenTime, percent, plural, statusLabel, words } from '../format';
   import { pickLine } from '../virtue/sprites';
@@ -127,14 +128,16 @@
           <span class="sub">
             {#if entry.cache.state === 'complete'}Saved on this {$deviceNoun}
             {:else if entry.cache.state === 'caching'}Saving… {entry.cache.total ? percent(entry.cache.done / entry.cache.total) : ''}
-            {:else if entry.cache.state === 'partial'}Partly saved{:else}Narrate the whole story ahead of time{/if}
+            {:else if $player.engineState.deviceVoice}Available with Pocket narration
+            {:else if entry.cache.state === 'partial'}Partly saved
+            {:else}Narrate the whole story ahead of time{/if}
           </span>
         </span>
         {#if entry.cache.state === 'complete'}
           <span class="ok"><Check size={20} strokeWidth={2.6} /></span>
         {:else if entry.cache.state === 'caching'}
           <button class="btn btn-plain small" type="button" onclick={() => bridge().cancelCaching(storyKey)}>Stop</button>
-        {:else}
+        {:else if !$player.engineState.deviceVoice}
           <button class="btn btn-tonal small" type="button" onclick={() => attempt(() => bridge().startCaching(storyKey))}>Save</button>
         {/if}
       </li>

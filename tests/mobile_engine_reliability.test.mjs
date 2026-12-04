@@ -618,7 +618,7 @@ test('a failed engine load cannot rewrite the saved voice engine', async () => {
   // The resolver has to honour the in-memory flag, or nothing changes.
   const utils = await read('public/assets/js/engine_utils.js');
   assert.match(utils,
-    /if \(window\._pocketNeuralEngineUnavailable === true\) return 'webspeech';/,
+    /if \(window\._pocketDeviceVoiceOnly \|\| window\._pocketNeuralEngineUnavailable === true\) return 'webspeech';/,
     'engine resolution must honour the session-only failure flag');
   // Session-only means session-only: no storage anywhere in the app.
   for (const name of ['audio_core.js', 'engine_utils.js', 'buffer_manager.js', 'library_manager.js']) {
@@ -646,44 +646,8 @@ test('choosing a neural engine clears the session failure flag', async () => {
   // they happen to reload.
   assert.match(
     audio,
-    /engineVal === 'auto' \|\| engineVal === 'kokoro'[\s\S]{0,600}?window\._pocketNeuralEngineUnavailable = false;/,
+    /writeNarrationEngineOverride\(localStorage, control\);[\s\S]{0,120}?window\._pocketNeuralEngineUnavailable = false;/,
   );
-});
-
-test('the persisted downgrade is offered a way back exactly once', async () => {
-  const library = await read('public/assets/js/library_manager.js');
-  // The old downgrade also set _engineManuallySet, so it is indistinguishable
-  // in stored data from a reader who genuinely prefers the device voice. This
-  // must therefore ASK rather than guess — and only once, either answer.
-  assert.match(library, /const ENGINE_DOWNGRADE_RECOVERY_KEY = 'pr_engine_downgrade_recovery_v1';/);
-  assert.match(library, /localStorage\.setItem\(ENGINE_DOWNGRADE_RECOVERY_KEY, restoreNeural \? 'restored' : 'kept-device'\)/,
-    'both answers must be recorded so the prompt never returns');
-  // The trigger must ask the RESOLVER rather than read a settings key. The
-  // stored profile is not always the value narration runs on — _resolveActiveEngine
-  // prefers the in-memory profile and falls back to storage — and its answer is
-  // what every narration gate in the app actually tests.
-  assert.match(library, /window\._resolveActiveEngine\(\) !== 'webspeech'\) return;/);
-  // It must not fire on a failure happening right now: that one is already
-  // explained by the companion and already retried on the next reload.
-  assert.match(library, /window\._pocketNeuralEngineUnavailable === true\) return;/);
-  // And it must stay OUT of loadLocalData. That function does now run (the boot
-  // hydration was restored), but the prompt has to survive a hydration failure,
-  // and it polls for _resolveActiveEngine and showFeatureDialog itself.
-  const deadStart = library.indexOf('export async function loadLocalData');
-  const deadEnd = library.indexOf('window.loadLocalData = loadLocalData');
-  assert.ok(deadStart > 0 && deadEnd > deadStart, 'loadLocalData must be locatable');
-  assert.ok(!library.slice(deadStart, deadEnd).includes('ENGINE_DOWNGRADE_RECOVERY_KEY'),
-    'the recovery offer must not be placed inside an uncalled function');
-  // Restoring must not rewrite the narration override, which would silently
-  // move a Kokoro reader onto Pocket.
-  const handler = library.slice(
-    library.indexOf('window.resolveEngineDowngradeRecovery ='),
-    library.indexOf('\n};', library.indexOf('window.resolveEngineDowngradeRecovery =')),
-  );
-  const handlerCode = handler.replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(handlerCode, /writeNarrationEngineOverride|switchReaderVoiceEngine/,
-    'the restore must leave the chosen neural engine alone');
-  assert.match(handler, /settings\.voiceEngine = 'pocket'/);
 });
 
 // The conditioned flow-LM state is the single largest live allocation in the

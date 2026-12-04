@@ -64,13 +64,11 @@ describe('MockBridge', () => {
     expect(typeof b.catalog.query).toBe('function');
   });
 
-  it('offers exactly three female and three male voices per engine, and no Kitten', () => {
-    for (const engine of ['pocket', 'kokoro'] as const) {
-      const voices = b.listVoices(engine);
-      expect(voices.filter((v) => v.gender === 'female')).toHaveLength(3);
-      expect(voices.filter((v) => v.gender === 'male')).toHaveLength(3);
-    }
-    expect(VOICES.map((v) => v.engine).every((e) => e === 'pocket' || e === 'kokoro')).toBe(true);
+  it('offers three female and three male Pocket voices plus the system option', () => {
+    const voices = b.listVoices('pocket');
+    expect(voices.filter((v) => v.gender === 'female')).toHaveLength(3);
+    expect(voices.filter((v) => v.gender === 'male')).toHaveLength(3);
+    expect(b.listVoices('webspeech')).toEqual([]);
   });
 
   it('resumes the most recent story at its saved position', () => {
@@ -123,15 +121,13 @@ describe('MockBridge', () => {
     expect(b.getPlayback().position).toEqual({ chapter: 6, paragraph: last });
   });
 
-  it('setVoice on the other engine switches engine first', async () => {
-    const engines: string[] = [];
-    b.on('engine', (e) => engines.push(`${e.engine}:${e.status}`));
-    await b.setVoice('am_fenrir');
-    const s = await b.getSettings();
-    expect(s.engine).toBe('kokoro');
-    expect(s.voice.kokoro).toBe('am_fenrir');
-    expect(b.getPlayback().voice).toBe('am_fenrir');
-    expect(engines.at(-1)).toBe('kokoro:ready');
+  it('switches to Device Voice without preparing a model or moving the reader', async () => {
+    const before = b.getPlayback().position;
+    await b.setEngine('webspeech');
+    expect((await b.getSettings()).engine).toBe('webspeech');
+    expect(b.getPlayback().voice).toBeNull();
+    expect(b.getPlayback().position).toEqual(before);
+    expect(b.getEngineState()).toMatchObject({ engine: 'webspeech', status: 'ready' });
   });
 
   it('end-of-chapter sleep timer pauses at the chapter end', async () => {

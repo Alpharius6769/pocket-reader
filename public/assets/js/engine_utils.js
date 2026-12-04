@@ -7,8 +7,8 @@ import {
   detectMobilePlatform,
   selectNarrationEngine,
   writeDeclaredDevice,
-  NARRATION_ENGINE_TIERS,
-} from './pocket_backend_policy.js?v=backend-v70';
+  migrateNarrationEngine,
+} from './pocket_backend_policy.js?v=backend-v82';
 
 const _prLogicalCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 2;
 // Routed through the shared platform helper so a stock iPad — which reports a
@@ -339,14 +339,7 @@ window._resolveActiveEngine = function _resolveActiveEngine() {
   // "Preparing Narration" modal on every later story open. The flag lives in
   // memory instead: a reload retries the engine, and choosing one in Settings
   // clears it at once.
-  if (window._pocketNeuralEngineUnavailable === true) return 'webspeech';
-  // A tier this page has already failed to start is not a candidate again.
-  // _degradeNarrationEngine sets this after an engine fails to load, so the
-  // session keeps NEURAL narration one rung down instead of dropping to the
-  // device voice. In memory only: a reload retries the reader's real choice.
-  if (NARRATION_ENGINE_TIERS.includes(window._pocketRuntimeEngineOverride)) {
-    return window._pocketRuntimeEngineOverride;
-  }
+  if (window._pocketDeviceVoiceOnly || window._pocketNeuralEngineUnavailable === true) return 'webspeech';
   let engine = window.userProfile?.settings?.voiceEngine;
   if (!engine) {
     try {
@@ -359,39 +352,9 @@ window._resolveActiveEngine = function _resolveActiveEngine() {
       }
     } catch (e) {}
   }
-  if (engine !== 'pocket' && engine !== 'webspeech') {
-    engine = 'pocket';
-  }
-  // "pocket" is the user's choice of NEURAL narration, not a specific model.
-  // Which neural engine runs is a device decision, resolved here from the
-  // shared policy. This used to feature-detect a global published by
-  // audio_core, which meant the answer depended on whether the narration
-  // runtime happened to be loaded yet -- so a cold session resolved Pocket even
-  // on a device that should never run it. Importing the policy directly makes
-  // the decision available from the first frame, which is what "pick the best
-  // engine at startup" actually requires.
-  if (engine === 'pocket') {
-    try {
-      const choice = selectNarrationEngine({
-        capability: window._pocketDeviceCapability,
-        userAgent: navigator.userAgent || '',
-        deviceMemory: Number(navigator.deviceMemory || 0),
-        screenWidth: Number(window.screen?.width || 0),
-        screenHeight: Number(window.screen?.height || 0),
-        lowMemoryMode: window.userProfile?.settings?.lowMemoryMode === true,
-        storage: localStorage,
-      });
-      // Return whatever the policy picked, validated against the known tiers.
-      // Naming one engine here is what once made a lighter tier unreachable: the policy
-      // selected it, this returned 'pocket', and every downstream gate then
-      // resolved a device onto an engine it had not chosen.
-      if (choice?.engine && choice.engine !== 'pocket'
-          && NARRATION_ENGINE_TIERS.includes(choice.engine)) {
-        return choice.engine;
-      }
-    } catch (_) { /* any failure keeps the historical Pocket default */ }
-  }
-  return engine;
+  const choice = migrateNarrationEngine(engine);
+  if (choice === 'webspeech') return choice;
+  return window.getNarrationEngineDecision().engine;
 };
 
 // Resolved once at boot so the choice (and the reason for it) is observable
@@ -399,6 +362,9 @@ window._resolveActiveEngine = function _resolveActiveEngine() {
 // first play all read the same answer.
 window.getNarrationEngineDecision = function getNarrationEngineDecision() {
   try {
+    if (window._pocketDeviceVoiceOnly) {
+      return { engine: 'webspeech', automatic: true, confident: true, reason: 'This device can use Device Voice.' };
+    }
     return selectNarrationEngine({
       capability: window._pocketDeviceCapability,
       userAgent: navigator.userAgent || '',
@@ -407,6 +373,7 @@ window.getNarrationEngineDecision = function getNarrationEngineDecision() {
       screenHeight: Number(window.screen?.height || 0),
       lowMemoryMode: window.userProfile?.settings?.lowMemoryMode === true,
       storage: localStorage,
+      override: migrateNarrationEngine(window.userProfile?.settings?.voiceEngine) === 'webspeech' ? 'webspeech' : undefined,
     });
   } catch (_) {
     return { engine: 'pocket', automatic: true, reason: '' };
@@ -416,12 +383,18 @@ window.getNarrationEngineDecision = function getNarrationEngineDecision() {
 window.checkPocketDeviceSupport = async function checkPocketDeviceSupport() {
   let model = '';
   try { model = (await navigator.userAgentData?.getHighEntropyValues?.(['model']))?.model || ''; } catch (_) {}
-  return classifyPocketDeviceSupport({
+  const support = classifyPocketDeviceSupport({
     userAgent: navigator.userAgent || '',
     model,
     deviceMemory: Number(navigator.deviceMemory || 0),
     storage: localStorage,
   });
+  const hasDeviceVoice = typeof window.speechSynthesis?.speak === 'function';
+  window._pocketDeviceVoiceOnly = support.status === 'unsupported' && hasDeviceVoice;
+  if (window._pocketDeviceVoiceOnly || (support.status === 'ask' && hasDeviceVoice && window._resolveActiveEngine() === 'webspeech')) {
+    return { ...support, status: 'supported' };
+  }
+  return support;
 };
 window.declarePocketDevice = function declarePocketDevice(id) {
   writeDeclaredDevice(localStorage, id, deviceFingerprint({
