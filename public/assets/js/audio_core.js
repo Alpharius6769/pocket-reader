@@ -878,7 +878,7 @@ function _buildPocketProsodyOpts(selectedVoice, overrides = {}) {
 // existing Pocket caches with all features off keep their keys and still hit.
 // The tag never reaches the worker or voice resolution; it is purely
 // a storage key suffix.
-function _prosodyCacheTag(engine, throughputOverride = null) {
+function _prosodyCacheTag(engine, throughputOverride = null, runtime = _pocketBackendRuntime, prosodyTier = null) {
   if (engine !== 'pocket') return '';
   const s = window.userProfile?.settings || {};
   const wordsMode = s.chunkMode === 'words';
@@ -899,23 +899,23 @@ function _prosodyCacheTag(engine, throughputOverride = null) {
     POCKET_ARTIFACT_GUARD_VERSION,
     POCKET_PERFORMANCE_POLICY_VERSION,
     POCKET_BACKEND_CACHE_VERSION,
-    `be${_pocketBackendRuntime.selectedBackend}`,
-    `mp${_pocketBackendRuntime.precision}`,
+    `be${runtime.selectedBackend}`,
+    `mp${runtime.precision}`,
     `ort${POCKET_ORT_VERSION}`,
-    `mr${_pocketBackendRuntime.modelRevision}`,
-    `gc${_pocketBackendRuntime.graphCapture ? 1 : 0}`,
-    `md${_pocketBackendRuntime.mimiProvider || 'wasm-threaded'}`,
+    `mr${runtime.modelRevision}`,
+    `gc${runtime.graphCapture ? 1 : 0}`,
+    `md${runtime.mimiProvider || 'wasm-threaded'}`,
     // How the paragraph was actually rendered. Without these, INT8- and
     // FP16-vocoded paragraphs (or block-4 and per-frame ones) shared one key
     // and alternated through a chapter as audible grain and timbre changes.
-    `mm${_pocketBackendRuntime.mimiPrecision || 'int8'}`,
-    `dp${_pocketBackendRuntime.decodePath || 'frame'}`,
+    `mm${runtime.mimiPrecision || 'int8'}`,
+    `dp${runtime.decodePath || 'frame'}`,
     // The tier that was actually applied, not the one requested.
-    `et${_effectiveProsodyTier()}`,
-    `sg${_pocketBackendRuntime.gpuSyncGroupBlocks || 1}`,
+    `et${prosodyTier ?? _effectiveProsodyTier()}`,
+    `sg${runtime.gpuSyncGroupBlocks || 1}`,
     POCKET_CALIBRATION_VERSION,
     POCKET_ACCELERATION_VERSION,
-    `wt${_pocketBackendRuntime.threadCount || 1}`,
+    `wt${runtime.threadCount || 1}`,
     `vs${_hashCachePart(_pocketVoiceSeed())}`,
     wordsMode ? `w${Number(s.chunkMinWords) || 8}-${Number(s.chunkMaxWords) || 40}` : 'sent',
     `pr${_pronunciationOverrideHash()}`,
@@ -983,6 +983,7 @@ window.getPocketTtsRuntimeConfig = function getPocketTtsRuntimeConfig() {
     operatorFallbackCount: _pocketBackendRuntime.operatorFallbackCount ?? null,
     graphCapture: _pocketBackendRuntime.graphCapture === true,
     mimiProvider: _pocketBackendRuntime.mimiProvider || 'wasm-threaded',
+    mimiPrecision: _pocketBackendRuntime.mimiPrecision || 'unreported',
     mimiFidelitySnrDb: _pocketBackendRuntime.mimiFidelitySnrDb ?? null,
     mimiFidelityControlDb: _pocketBackendRuntime.mimiFidelityControlDb ?? null,
     gpuSyncGroupBlocks: Number(_pocketBackendRuntime.gpuSyncGroupBlocks || 1),
@@ -1747,6 +1748,7 @@ async function _loadPocketEngineOnce(options = {}) {
               modelRevision: telemetry.modelRevision || _pocketBackendRuntime.modelRevision,
               threadCount: Number(telemetry.threads || _pocketBackendRuntime.threadCount || 1),
             });
+            workerObj.cacheRuntime = { ..._pocketBackendRuntime };
             if (telemetry.calibrationVersion) _pocketBackendRuntime.calibration = telemetry;
             window.updatePocketBackendControl?.();
             window.refreshPerfPanel?.();
@@ -2362,6 +2364,7 @@ window.addEventListener('pagehide', (event) => {
 });
 
 const BACKGROUND_PLAYBACK_STALL_MS = 20000;
+let _interruptedRunway = null;
 let _backgroundPlaybackTimer = null;
 let _deviceSpeechTimer = null;
 
@@ -2411,15 +2414,19 @@ document.addEventListener('visibilitychange', () => {
     _updateMediaSession(window.isPlaying);
     _recoverStalledPlayback('visible');
     _closeLockSession();
+    _resumeForegroundRunway();
     if (!window.isPlaying) stopBgKeepAlive();
   } else if (document.visibilityState === 'hidden') {
     if (window.isPlaying) {
       startBgKeepAlive();
+      _preloadNextParagraphAudio();
       _watchBackgroundPlayback();
     } else {
       stopBgKeepAlive();
-      if (!window.BufferManager?.isActive && (neuralState === 'loading' || window._pocketActiveSynthesis > 0)) {
+      const runway = _runway?.preparing ? { key: _runway.key, target: _runway.target } : null;
+      if (!window.BufferManager?.isActive && (runway || neuralState === 'loading' || window._pocketActiveSynthesis > 0)) {
         _stopPocketNarrationWork();
+        _interruptedRunway = runway;
       }
     }
     _openLockSession();
@@ -3716,11 +3723,6 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
       workerVoice = await ensurePocketVoiceLoaded(route.voiceId);
       await _ensurePocketBackendOptimizedForVoice(workerVoice);
     }
-    const opts = _buildPocketProsodyOpts(workerVoice, {
-      paragraphEmotion: route.emotion,
-      retryLevel,
-    });
-    if (handlers.onSegment) opts.streamSegments = true;
     // Select after all asynchronous voice/backend preparation. If two cache
     // loops arrive together, the first dispatch increments activeTasks before
     // the second selects, so work is actually distributed across the pool.
@@ -3730,8 +3732,15 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
     if (!_canRunPocketWork(epoch)) throw new Error('Pocket work stopped');
+    const opts = _buildPocketProsodyOpts(workerVoice, {
+      paragraphEmotion: route.emotion,
+      retryLevel,
+    });
+    if (handlers.onSegment) opts.streamSegments = true;
     const dispatchWorker = workerObj || _selectReadyPocketWorker();
+    const prosodyTier = _effectiveProsodyTier();
     const result = await _runPocketWorkerGeneration(dispatchWorker, text, workerVoice, opts, handlers);
+    const cacheVoice = route.voiceId + _prosodyCacheTag(route.engine, null, dispatchWorker.cacheRuntime, prosodyTier);
     const qualityStartedAt = performance.now();
     // The pitch baseline is kept per voice AND delivery emotion. Every emotion
     // renders through the same neutral reference file, so keying it on the file
@@ -3743,7 +3752,7 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
       : workerVoice;
     const quality = _inspectPocketAudioQuality(result, text, pitchKey);
     if (result?.telemetry) result.telemetry.qualityCheckMs = Math.round(performance.now() - qualityStartedAt);
-    return { result, quality, workerVoice, opts, route, error: null };
+    return { result, quality, workerVoice, opts, route, cacheVoice, error: null };
   } catch (err) {
     // A yield is not a bad render: the worker stood this cache job down so the
     // paragraph the listener is waiting on could go first. Converting it into a
@@ -4011,6 +4020,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
     // on every future listen. Leaving it uncached costs one re-render next time
     // and gives the paragraph fresh noise to succeed with. saveAudioChunk
     // enforces this centrally so a new cache-writing call site cannot miss it.
+    wav.pocketCacheVoice = accepted.cacheVoice;
     if (keptBestEffort) wav.pocketBestEffort = true;
     return wav;
   } catch (e) {
@@ -4065,6 +4075,7 @@ window.generateChunkStream = async function(text, voice, onSegment, ctx = null) 
     const wav = _encodeWAV(attempt.result.audio, attempt.result.sampleRate || 24000, {
       fadeInSec: _onsetFadeSecFor(route.voiceId),
     });
+    wav.pocketCacheVoice = attempt.cacheVoice;
     window.Diagnostics?.log('INFO', 'Pocket streamed WAV encoded', { wavEncodingMs: Math.round(performance.now() - wavStartedAt), bytes: wav.size });
     return wav;
   } catch (error) {
@@ -4501,7 +4512,7 @@ async function _ensurePlaybackLookahead() {
       if (!audioBlob) { interrupted = true; break; }   // could not render it: stop here, the next pass retries
       if (audioBlob) {
         const cacheVoice = cleanVoice + (typeof _prosodyCacheTag === 'function' ? _prosodyCacheTag(engine) : '');
-        await saveAudioChunk(storyRef, c, p, engine, cacheVoice, audioBlob, false, text).catch(() => {});
+        await saveAudioChunk(storyRef, c, p, engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, false, text).catch(() => {});
         _lockNote('rendered');
         aheadParagraphs += 1;
         aheadWords += slotWords;
@@ -4624,8 +4635,9 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
     try {
       for (const slot of slots) {
         if (stale()) return _runway;
-        if (!(await _runwaySlotCached(ctx, slot))) {
-          if (stale()) return _runway;
+        const cached = await _runwaySlotCached(ctx, slot);
+        if (stale()) return _runway;
+        if (!cached) {
           const cleanVoice = resolveVoiceWithSentiment(ctx.engine, ctx.voice, slot.text, { storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p });
           window._playPriority = true;
           let blob = null;
@@ -4640,7 +4652,8 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
             return _publishRunway(ctx, { ready, target: need, preparing: false, error: 'The voice could not render this paragraph.' });
           }
           const cacheVoice = cleanVoice + _prosodyCacheTag(ctx.engine);
-          await saveAudioChunk(ctx.storyRef, slot.c, slot.p, ctx.engine, cacheVoice, blob, false, slot.text).catch(() => {});
+          await saveAudioChunk(ctx.storyRef, slot.c, slot.p, ctx.engine, blob.pocketCacheVoice || cacheVoice, blob, false, slot.text).catch(() => {});
+          if (stale()) return _runway;
         }
         ready += 1;
         _publishRunway(ctx, { ready, target: need, preparing: ready < need });
@@ -4661,11 +4674,20 @@ window.prepareNarrationRunway = prepareNarrationRunway;
 // A new story, seek or voice makes the old runway irrelevant; its in-flight
 // render finishes (it cannot be cancelled) but nothing more is queued for it.
 export function cancelNarrationRunway() {
+  _interruptedRunway = null;
   _runwayGen += 1;
   _runwayPromise = null;
   _runwayPromiseKey = null;
 }
 window.cancelNarrationRunway = cancelNarrationRunway;
+
+function _resumeForegroundRunway() {
+  const pending = _interruptedRunway;
+  _interruptedRunway = null;
+  if (pending && !window.isPlaying && _runwayContext()?.key === pending.key) {
+    void prepareNarrationRunway({ target: pending.target });
+  }
+}
 
 async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   const engine = _resolveActiveEngine();
@@ -4767,7 +4789,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
 
     if (audioBlob) {
       const writeStartedAt = performance.now();
-      saveAudioChunk(storyRef, chapIdx, paraIdx, engine, cacheVoice, audioBlob, false, text)
+      saveAudioChunk(storyRef, chapIdx, paraIdx, engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, false, text)
         .then(() => window.Diagnostics?.log('INFO', 'Pocket playback cache write', {
           indexedDbWriteMs: Math.round(performance.now() - writeStartedAt),
           bytes: audioBlob.size,
@@ -5054,21 +5076,25 @@ function _checkpointPlaybackProgress() {
 // So the next paragraph is resolved *while the current one is still playing*,
 // when there is plenty of time, and handed over synchronously at the boundary.
 // Only already-cached audio is preloaded; synthesis stays the lookahead's job.
-let _paragraphPreload = null;   // { key, blob }
+const MOBILE_PRELOADED_PARAGRAPHS = 3;
+const PRELOAD_MAX_BYTES = 6 * 1024 * 1024;
+const PRELOAD_MAX_SCAN = 24;
+const _paragraphPreload = new Map();
 let _preloadInFlight = false;
+let _preloadGeneration = 0;
 
 const _preloadKey = (storyRef, chapIdx, paraIdx, voice) => `${storyRef}::${chapIdx}::${paraIdx}::${voice}`;
 
 function _takePreloadedParagraph(storyRef, chapIdx, paraIdx, voice) {
-  if (!_paragraphPreload) return null;
-  if (_paragraphPreload.key !== _preloadKey(storyRef, chapIdx, paraIdx, voice)) return null;
-  const blob = _paragraphPreload.blob;
-  _paragraphPreload = null;
+  const key = _preloadKey(storyRef, chapIdx, paraIdx, voice);
+  const blob = _paragraphPreload.get(key);
+  _paragraphPreload.delete(key);
   return blob instanceof Blob && blob.size >= 100 ? blob : null;
 }
 
 function _discardParagraphPreload() {
-  _paragraphPreload = null;
+  _paragraphPreload.clear();
+  _preloadGeneration++;
 }
 window._discardParagraphPreload = _discardParagraphPreload;
 
@@ -5076,37 +5102,57 @@ async function _preloadNextParagraphAudio() {
   if (_preloadInFlight || !window.isPlaying) return;
   const story = window.currentStory;
   if (!story?.chapters) return;
-  const next = _peekNextIndices(window.currentChapterIndex, window.currentParagraphIndex);
-  if (!next) return;
-
   const engine = _resolveActiveEngine();
   if (!_isNeuralEngine(engine)) return;
-  const text = story.chapters[next.c]?.paragraphs?.[next.p];
-  if (!text || !text.trim() || _isMetaParagraph(text)) return;
 
   const title = story.title;
   const storyRef = story.storyKey || window.getStoryStableKey?.(story) || title;
   const selVoice = _effectiveVoiceForEngine(engine);
-  const cleanVoice = resolveVoiceWithSentiment(engine, selVoice, text, {
-    storyTitle: title, chapIdx: next.c, paraIdx: next.p,
-  });
-  const key = _preloadKey(storyRef, next.c, next.p, cleanVoice);
-  if (_paragraphPreload?.key === key) return;
+  const limit = _preferDirectMobileMediaPlayback() ? MOBILE_PRELOADED_PARAGRAPHS : 1;
+  const startChapter = window.currentChapterIndex;
+  const startParagraph = window.currentParagraphIndex;
+  const generation = _preloadGeneration;
+  const slots = [];
+  const keys = new Set();
+  let next = _peekNextIndices(startChapter, startParagraph);
+  for (let scanned = 0; next && slots.length < limit && scanned < PRELOAD_MAX_SCAN; scanned++) {
+    const text = story.chapters[next.c]?.paragraphs?.[next.p];
+    if (text?.trim() && !_isMetaParagraph(text)) {
+      const cleanVoice = resolveVoiceWithSentiment(engine, selVoice, text, {
+        storyTitle: title, chapIdx: next.c, paraIdx: next.p,
+      });
+      const key = _preloadKey(storyRef, next.c, next.p, cleanVoice);
+      slots.push({ ...next, text, key, cleanVoice });
+      keys.add(key);
+    }
+    next = _peekNextIndices(next.c, next.p);
+  }
+
+  let bytes = 0;
+  for (const [key, blob] of _paragraphPreload) {
+    if (keys.has(key)) bytes += blob.size;
+    else _paragraphPreload.delete(key);
+  }
 
   _preloadInFlight = true;
   try {
-    for (const tag of _prosodyCacheTagVariants(engine)) {
-      const blob = await getAudioChunk(storyRef, next.c, next.p, engine, cleanVoice + tag, text)
-        || (storyRef !== title
-          ? await getAudioChunk(title, next.c, next.p, engine, cleanVoice + tag, text)
-          : null);
-      if (blob instanceof Blob && blob.size >= 100) {
-        // Indices may have moved while awaiting (a skip, or the paragraph ended
-        // early); a stale entry is simply never claimed, and the key check in
-        // _takePreloadedParagraph makes that safe rather than wrong.
-        _paragraphPreload = { key, blob };
-        return;
+    const tags = _prosodyCacheTagVariants(engine);
+    for (const { key, cleanVoice, text, c, p } of slots) {
+      if (_paragraphPreload.has(key)) continue;
+      let found;
+      for (const tag of tags) {
+        const blob = await getAudioChunk(storyRef, c, p, engine, cleanVoice + tag, text)
+          || (storyRef !== title ? await getAudioChunk(title, c, p, engine, cleanVoice + tag, text) : null);
+        if (generation !== _preloadGeneration || window.currentStory !== story
+            || window.currentChapterIndex !== startChapter || window.currentParagraphIndex !== startParagraph) return;
+        if (blob instanceof Blob && blob.size >= 100) {
+          found = blob;
+          break;
+        }
       }
+      if (!found || bytes + found.size > PRELOAD_MAX_BYTES) break;
+      _paragraphPreload.set(key, found);
+      bytes += found.size;
     }
   } catch (error) {
     window.Diagnostics?.log?.('WARN', 'Next-paragraph preload skipped', { error: error?.message || String(error) });
@@ -5116,13 +5162,12 @@ async function _preloadNextParagraphAudio() {
 }
 window._preloadNextParagraphAudio = _preloadNextParagraphAudio;
 
-// Read-only view of the preload slot. Background playback fails silently by
-// nature — the phone is in a pocket, nobody is watching a console — so being
-// able to ask "is the next paragraph actually staged?" is the difference
-// between diagnosing a stall and guessing at it.
-window.inspectPocketPreload = () => (_paragraphPreload
-  ? { staged: true, key: _paragraphPreload.key, bytes: _paragraphPreload.blob?.size ?? 0 }
-  : { staged: false });
+window.inspectPocketPreload = () => {
+  const first = _paragraphPreload.entries().next().value;
+  return first
+    ? { staged: true, key: first[0], bytes: first[1].size, count: _paragraphPreload.size }
+    : { staged: false, count: 0 };
+};
 
 function _handleParagraphEnd() {
   // Ordering here is load-bearing for locked-screen playback. This runs inside

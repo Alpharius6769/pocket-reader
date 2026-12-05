@@ -24,7 +24,7 @@ test('_preferDirectMobileMediaPlayback returns true for OS background entitlemen
 
 test('a locked silent session has a bounded stall watchdog', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /if \(window\.isPlaying\) \{\s*startBgKeepAlive\(\);\s*_watchBackgroundPlayback\(\);/);
+  assert.match(audio, /if \(window\.isPlaying\) \{\s*startBgKeepAlive\(\);\s*_preloadNextParagraphAudio\(\);\s*_watchBackgroundPlayback\(\);/);
   assert.match(audio, /lastProgressAt >= BACKGROUND_PLAYBACK_STALL_MS\) \{\s*_stopStalledPlayback\(\)/);
 });
 test('window._resetPocketEngineForBackend is reachable from buffer_manager.js', async () => {
@@ -64,3 +64,11 @@ test('local-file-path intercept in loadStory does not swallow the app\'s own int
 // The anvil-app mirror assertion that lived here is deleted along with Anvil
 // itself (Phase 5). The assertions it duplicated all run above against the
 // canonical public/assets/js sources.
+
+test('returning to the same story resumes an interrupted preparation', async () => {
+  const audio = await read('public/assets/js/audio_core.js');
+  assert.match(audio, /_stopPocketNarrationWork\(\);\s*_interruptedRunway = runway;/);
+  assert.match(audio, /_recoverStalledPlayback\('visible'\);\s*_closeLockSession\(\);\s*_resumeForegroundRunway\(\);/);
+  assert.match(audio, /pending && !window\.isPlaying && _runwayContext\(\)\?\.key === pending\.key/);
+  assert.match(audio, /prepareNarrationRunway\(\{ target: pending\.target \}\)/);
+});

@@ -25,6 +25,7 @@ const safeNames: Record<string, readonly string[]> = {
   state: ['idle', 'loading', 'ready', 'failed', 'paused', 'playing', 'buffering', 'ended'],
   stage: ['download', 'compile', 'warmup', 'first-paragraph'],
   precision: ['fp16', 'fp32', 'int8', 'q8'],
+  mimiPrecision: ['fp16', 'int8'],
   mode: ['Normal', 'Permanent'],
 };
 

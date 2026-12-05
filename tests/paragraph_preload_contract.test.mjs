@@ -40,7 +40,7 @@ test('preload and playback derive the cache key the same way', async () => {
   const playback = slice(source, 'let audioBlob = _takePreloadedParagraph(', 'if (!(audioBlob instanceof Blob)');
 
   for (const [name, block] of [['preload', preload], ['playback', playback]]) {
-    assert.match(block, /for \(const tag of _prosodyCacheTagVariants\(engine\)\)/,
+    assert.match(block, /_prosodyCacheTagVariants\(engine\)/,
       `${name} must iterate the prosody tag variants`);
     assert.match(block, /cleanVoice \+ tag/,
       `${name} must fold the prosody tag into the voice key`);
@@ -77,10 +77,9 @@ test('a staged paragraph is only ever claimed for the paragraph it was staged fo
   const take = slice(source, 'function _takePreloadedParagraph(', 'function _discardParagraphPreload(');
   // Keyed on story, chapter, paragraph AND voice, so a skip or a voice change
   // mid-chapter cannot hand the wrong audio to the wrong paragraph.
-  assert.match(take, /_paragraphPreload\.key !== _preloadKey\(storyRef, chapIdx, paraIdx, voice\)/);
-  assert.match(take, /return null;/);
+  assert.match(take, /const key = _preloadKey\(storyRef, chapIdx, paraIdx, voice\);\s*const blob = _paragraphPreload\.get\(key\)/);
   // Claiming clears the slot: a blob must never be played twice.
-  assert.match(take, /_paragraphPreload = null;/);
+  assert.match(take, /_paragraphPreload\.delete\(key\)/);
   // And a truncated or empty blob is refused rather than played as silence.
   assert.match(take, /blob\.size >= 100/);
 });
@@ -109,5 +108,15 @@ test('the preload slot is observable, because background failure is invisible', 
   // paragraph actually staged?" has to be answerable after the fact.
   const source = await read('public/assets/js/audio_core.js');
   assert.match(source, /window\.inspectPocketPreload = \(\) =>/);
-  assert.match(source, /staged: true, key: _paragraphPreload\.key, bytes:/);
+  assert.match(source, /staged: true, key: first\[0\], bytes:/);
+});
+
+test('mobile preloading skips metadata and keeps a bounded queue', async () => {
+  const source = await read('public/assets/js/audio_core.js');
+  const preload = slice(source, 'async function _preloadNextParagraphAudio()', 'window._preloadNextParagraphAudio =');
+  assert.match(source, /const MOBILE_PRELOADED_PARAGRAPHS = 3;/);
+  assert.match(preload, /text\?\.trim\(\) && !_isMetaParagraph\(text\)/);
+  assert.match(preload, /slots\.length < limit && scanned < PRELOAD_MAX_SCAN/);
+  assert.match(preload, /bytes \+ found\.size > PRELOAD_MAX_BYTES/);
+  assert.match(preload, /generation !== _preloadGeneration/);
 });

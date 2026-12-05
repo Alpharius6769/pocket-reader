@@ -38,7 +38,7 @@
 
 <section class="prep" class:compact aria-live="polite" aria-label="Preparing narration">
   {#if !compact}
-    <Virtue mood={runway.ok ? 'holding' : 'loading'} height={140} />
+    <div class="art"><Virtue mood={runway.ok ? 'holding' : 'loading'} height={140} /></div>
   {/if}
   <h3>{runway.ok ? 'Ready to listen' : 'Preparing narration'}</h3>
   {#if !compact}
@@ -46,7 +46,7 @@
       {#if runway.ok}
         The first {runway.target} paragraphs are ready. Tap Play.
       {:else}
-        {ENGINES[state.engine].name} runs entirely on your {$deviceNoun}. Play unlocks once the next {runway.target || 10} paragraphs are ready, so narration never stops to catch up.
+        {ENGINES[state.engine].name} prepares the next {runway.target || 10} paragraphs on your {$deviceNoun}. Keep this tab visible until Play is ready.
       {/if}
     </p>
   {/if}
@@ -90,10 +90,15 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: safe center;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     text-align: center;
     padding: 8px calc(var(--gutter) + 8px);
     gap: 10px;
+  }
+  .prep > :global(*) {
+    flex-shrink: 0;
   }
   .prep.compact {
     flex: none;
@@ -187,5 +192,10 @@
   .err {
     color: var(--danger);
     font-size: var(--t-foot);
+  }
+  @media (max-width: 600px) and (max-height: 700px) {
+    .art {
+      display: none;
+    }
   }
 </style>

@@ -1584,7 +1584,7 @@ export const BufferManager = {
         }
         if (audioBlob) {
           const writeStartedAt = performance.now();
-          await saveAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, cacheVoice, audioBlob, this.mode === 'Permanent', task.text);
+          await saveAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, this.mode === 'Permanent', task.text);
           if (gen !== this._generation || !this.isActive) {
             this.activeWorkers = Math.max(0, this.activeWorkers - 1);
             return;

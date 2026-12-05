@@ -28,7 +28,7 @@ test('a preloaded paragraph is only used for the paragraph it was fetched for', 
   // A stale entry must be ignored rather than played out of order.
   const source = await read('public/assets/js/audio_core.js');
   assert.match(source, /_preloadKey = \(storyRef, chapIdx, paraIdx, voice\)/);
-  assert.match(source, /_paragraphPreload\.key !== _preloadKey\(/);
+  assert.match(source, /const key = _preloadKey\(storyRef, chapIdx, paraIdx, voice\);\s*const blob = _paragraphPreload\.get\(key\)/);
   assert.match(source, /_discardParagraphPreload\(\);[\s\S]{0,200}_activePocketStream\?\.stop/,
     'a manual jump must drop the preloaded blob');
 });

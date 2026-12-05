@@ -490,3 +490,12 @@ test('the rebuilt models keep the cache honest', async () => {
 
 // ── Forced first-run reset ──────────────────────────────────────────────────
 
+test('completed renders carry the cache key from the active voice and decoder', async () => {
+  const audio = await readFile(new URL('../public/assets/js/audio_core.js', import.meta.url), 'utf8');
+  const buffer = await readFile(new URL('../public/assets/js/buffer_manager.js', import.meta.url), 'utf8');
+  assert.match(audio, /const result = await _runPocketWorkerGeneration[^\n]+;\s*const cacheVoice = route\.voiceId \+ _prosodyCacheTag\(route\.engine, null, dispatchWorker\.cacheRuntime, prosodyTier\)/);
+  assert.match(audio, /wav\.pocketCacheVoice = accepted\.cacheVoice/);
+  assert.match(audio, /wav\.pocketCacheVoice = attempt\.cacheVoice/);
+  assert.match(audio, /saveAudioChunk\(ctx\.storyRef, slot\.c, slot\.p, ctx\.engine, blob\.pocketCacheVoice \|\| cacheVoice/);
+  assert.match(buffer, /task\.engine, audioBlob\.pocketCacheVoice \|\| cacheVoice, audioBlob/);
+});

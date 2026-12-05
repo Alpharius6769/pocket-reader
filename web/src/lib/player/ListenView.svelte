@@ -114,33 +114,34 @@
 {/if}
 
 <div class="deck">
-  <div class="scrub">
-    <input
-      type="range"
-      min="0"
-      max={Math.max(0, count - 1)}
-      value={para}
-      aria-label="Paragraph in chapter"
-      aria-valuetext="Paragraph {para + 1} of {count}"
-      onchange={scrub}
-      style:--fill="{count > 1 ? (para / (count - 1)) * 100 : 0}%"
-    />
-    <div class="scrub-meta">
-      <span>¶ {para + 1} of {count}</span>
-      <span>{paragraphsLeft === 0 ? 'Last paragraph' : `about ${minutesLeft} min left in chapter`}</span>
-    </div>
-    {#if $deviceNoun === 'phone' && $player.state === 'playing'}
-      <!-- What will keep playing if the screen is locked now. -->
-      {#if savedOffline}
-        <p class="ahead">Saved for offline. It keeps playing with the screen locked.</p>
-      {:else if $player.buffer.ready > 0}
-        <p class="ahead">
-          {$player.buffer.ready} {$player.buffer.ready === 1 ? 'paragraph' : 'paragraphs'} ready ahead.
-          {aheadEnough ? 'They keep playing if you lock the screen.' : 'Keep the screen on while more is prepared.'}
-        </p>
+  {#if !$narrationWarming}
+    <div class="scrub">
+      <input
+        type="range"
+        min="0"
+        max={Math.max(0, count - 1)}
+        value={para}
+        aria-label="Paragraph in chapter"
+        aria-valuetext="Paragraph {para + 1} of {count}"
+        onchange={scrub}
+        style:--fill="{count > 1 ? (para / (count - 1)) * 100 : 0}%"
+      />
+      <div class="scrub-meta">
+        <span>¶ {para + 1} of {count}</span>
+        <span>{paragraphsLeft === 0 ? 'Last paragraph' : `about ${minutesLeft} min left in chapter`}</span>
+      </div>
+      {#if $deviceNoun === 'phone' && $player.state === 'playing'}
+        {#if savedOffline}
+          <p class="ahead">Saved for offline. No live rendering needed.</p>
+        {:else if $player.buffer.ready > 0}
+          <p class="ahead">
+            {$player.buffer.ready} {$player.buffer.ready === 1 ? 'paragraph' : 'paragraphs'} ready ahead.
+            {aheadEnough ? 'More audio is ready if you lock the screen.' : 'Keep the screen on while more is prepared.'}
+          </p>
+        {/if}
       {/if}
-    {/if}
-  </div>
+    </div>
+  {/if}
 
   <div class="transport">
     <button class="icon-btn lg" type="button" aria-label="Previous chapter" disabled={$player.position.chapter === 0} onclick={() => attempt(() => bridge().skipChapter(-1))}>

@@ -116,7 +116,7 @@ try {
     };
 
     const storageModule = await import('/assets/js/storage_core.js?v=storage-v71');
-    await import('/assets/js/buffer_manager.js?v=buffer-v163');
+    await import('/assets/js/buffer_manager.js?v=buffer-v165');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{

@@ -76,9 +76,9 @@ test('the prosody tier is frozen per chapter and moved only by real artifacts', 
 test('the cache tag records vocoder precision, decode path and applied tier', async () => {
   const audio = await read('public/assets/js/audio_core.js');
   const tag = slice(audio, 'function _prosodyCacheTag(', 'window._prosodyCacheTag');
-  assert.match(tag, /`mm\$\{_pocketBackendRuntime\.mimiPrecision \|\| 'int8'\}`/);
-  assert.match(tag, /`dp\$\{_pocketBackendRuntime\.decodePath \|\| 'frame'\}`/);
-  assert.match(tag, /`et\$\{_effectiveProsodyTier\(\)\}`/);
+  assert.match(tag, /`mm\$\{runtime\.mimiPrecision \|\| 'int8'\}`/);
+  assert.match(tag, /`dp\$\{runtime\.decodePath \|\| 'frame'\}`/);
+  assert.match(tag, /`et\$\{prosodyTier \?\? _effectiveProsodyTier\(\)\}`/);
   const worker = await read('public/assets/js/pocket_worker.js');
   assert.match(worker, /decodePath: \(flowLmUnifiedSession \|\| flowLmWasmBlockSession \|\| flowLmDecodeBlockSession\) \? 'block4' : 'frame',/);
   assert.match(worker, /loadedMimiFilename = filename;/);
