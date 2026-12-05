@@ -1,5 +1,5 @@
 import { ui } from './core_events.js?v=core-events-v11';
-import { adoptNarrationPreset } from './library_core.js?v=library-core-v16';
+import { adoptNarrationPreset } from './library_core.js?v=library-core-v18';
 
 const DEFAULT_API_BASE = 'https://pocket-reader-proxy.alpharius67.workers.dev';
 const DEFAULT_PROXY_BASE = 'https://pocket-reader-proxy.alpharius67.workers.dev';

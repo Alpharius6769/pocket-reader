@@ -1132,28 +1132,21 @@ export function createNarrationWorkBudget({ now = () => performance.now(), workM
   let startedAt = 0;
   let idleAt = -Infinity;
   let usedMs = 0;
-  let restUntil = 0;
   return {
-    delay() {
+    delay({ workMs: limit = workMs, restMs: rest = restMs } = {}) {
       const time = now();
-      if (active ? usedMs + time - startedAt >= workMs : time < restUntil) {
-        return active ? restMs : restUntil - time;
-      }
-      return 0;
+      if (active) return usedMs + time - startedAt >= limit ? rest : 0;
+      return usedMs >= limit ? Math.max(0, rest - (time - idleAt)) : 0;
     },
-    start() {
+    start({ restMs: rest = restMs } = {}) {
       if (active++ === 0) {
         startedAt = now();
-        if (startedAt - idleAt >= restMs || (restUntil && startedAt >= restUntil)) {
-          usedMs = 0;
-          restUntil = 0;
-        }
+        if (startedAt - idleAt >= rest) usedMs = 0;
       }
       return () => {
         if (--active > 0) return;
         idleAt = now();
         usedMs += idleAt - startedAt;
-        if (usedMs >= workMs) restUntil = idleAt + restMs;
       };
     },
   };

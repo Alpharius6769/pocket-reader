@@ -1,4 +1,4 @@
-import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v76';
+import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v81';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -48,7 +48,7 @@ import {
   POCKET_LIGHT_AFTER_LOST_LOADS,
   POCKET_LOAD_MARK_KEY,
   readLostPocketLoads,
-} from './pocket_backend_policy.js?v=backend-v82';
+} from './pocket_backend_policy.js?v=backend-v85';
 import {
   POCKET_PERFORMANCE_POLICY_VERSION,
   shouldRetryPocketQuality,
@@ -911,7 +911,6 @@ function _prosodyCacheTag(engine, throughputOverride = null, runtime = _pocketBa
     `sg${runtime.gpuSyncGroupBlocks || 1}`,
     POCKET_CALIBRATION_VERSION,
     POCKET_ACCELERATION_VERSION,
-    `wt${runtime.threadCount || 1}`,
     `vs${_hashCachePart(_pocketVoiceSeed())}`,
     wordsMode ? `w${Number(s.chunkMinWords) || 8}-${Number(s.chunkMaxWords) || 40}` : 'sent',
     `pr${_pronunciationOverrideHash()}`,
@@ -925,7 +924,9 @@ window._prosodyCacheTag = _prosodyCacheTag;
 // argument is kept so older callers do not throw; it no longer changes the key.
 function _prosodyCacheTagVariants(engine) {
   if (engine !== 'pocket') return [''];
-  return [_prosodyCacheTag(engine)];
+  if (_pocketBackendRuntime.mimiPrecision) return [_prosodyCacheTag(engine)];
+  const runtime = { ..._pocketBackendRuntime, mimiPrecision: _pocketFullQuality() ? 'fp16' : 'int8' };
+  return ['block4', 'frame'].map((decodePath) => _prosodyCacheTag(engine, null, { ...runtime, decodePath }));
 }
 window._prosodyCacheTagVariants = _prosodyCacheTagVariants;
 
@@ -1579,7 +1580,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // A fixed absolute, versioned URL is essential for installed PWAs: a
         // timestamp cache-buster misses the app-shell cache and a relative URL
         // resolves consistently from every static-app route.
-        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v159', document.baseURI).href;
+        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v161', document.baseURI).href;
         const worker = new Worker(workerScript, { type: 'module' });
         const workerObj = { id: i, worker: worker, activeTasks: 0, ready: false };
         ttsWorkers.push(workerObj);
@@ -3663,7 +3664,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
         if (ttsQueue[id]) ttsQueue[id].onStarted = () => {
           started = true;
           start = Date.now();
-          endWork = _narrationWorkBudget.start();
+          endWork = _narrationWorkBudget.start(handlers.workProfile?.());
         };
         const budgetMs = () => (started
           ? currentTimeoutMs()
@@ -3733,8 +3734,9 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
     // Select after all asynchronous voice/backend preparation. If two cache
     // loops arrive together, the first dispatch increments activeTasks before
     // the second selects, so work is actually distributed across the pool.
+    const workProfile = cache ? () => window.BufferManager?.getWorkProfile?.() : undefined;
     while (!urgent && _canRunPocketWork(epoch)) {
-      const wait = _narrationWorkBudget.delay();
+      const wait = _narrationWorkBudget.delay(workProfile?.());
       if (!wait) break;
       await new Promise((resolve) => setTimeout(resolve, wait));
       signal?.throwIfAborted();
@@ -3749,7 +3751,7 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
     if (handlers.onSegment) opts.streamSegments = true;
     const dispatchWorker = workerObj || _selectReadyPocketWorker();
     const prosodyTier = _effectiveProsodyTier();
-    const result = await _runPocketWorkerGeneration(dispatchWorker, text, workerVoice, opts, handlers);
+    const result = await _runPocketWorkerGeneration(dispatchWorker, text, workerVoice, opts, { ...handlers, workProfile });
     const cacheVoice = route.voiceId + _prosodyCacheTag(route.engine, null, dispatchWorker.cacheRuntime, prosodyTier);
     const qualityStartedAt = performance.now();
     // The pitch baseline is kept per voice AND delivery emotion. Every emotion
@@ -4032,6 +4034,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
     // and gives the paragraph fresh noise to succeed with. saveAudioChunk
     // enforces this centrally so a new cache-writing call site cannot miss it.
     wav.pocketCacheVoice = accepted.cacheVoice;
+    wav.pocketSynthesis = synthTelemetry;
     if (keptBestEffort) wav.pocketBestEffort = true;
     return wav;
   } catch (e) {
@@ -4405,12 +4408,19 @@ function _lookaheadBudget() {
 }
 
 // What is rendered ahead of the cursor, as of the lookahead's last pass.
-let _narrationAhead = { paragraphs: 0, words: 0, target: 0, at: 0 };
-window.getNarrationAhead = () => ({ ..._narrationAhead });
+let _narrationAhead = { key: null, cacheTag: null, paragraphs: 0, words: 0, target: 0, at: 0 };
+window.getNarrationAhead = () => {
+  const ctx = _runwayContext();
+  return ctx && _narrationAhead.key === ctx.key && _narrationAhead.cacheTag === _prosodyCacheTag(ctx.engine)
+    ? { ..._narrationAhead }
+    : { paragraphs: 0, words: 0, target: 0, at: 0 };
+};
 
-function _publishNarrationAhead(paragraphs, words, target) {
-  const changed = paragraphs !== _narrationAhead.paragraphs || target !== _narrationAhead.target;
-  _narrationAhead = { paragraphs, words, target, at: Date.now() };
+function _publishNarrationAhead(key, paragraphs, words, target) {
+  const cacheTag = _prosodyCacheTag(_resolveActiveEngine());
+  const changed = key !== _narrationAhead.key || cacheTag !== _narrationAhead.cacheTag
+    || paragraphs !== _narrationAhead.paragraphs || target !== _narrationAhead.target;
+  _narrationAhead = { key, cacheTag, paragraphs, words, target, at: Date.now() };
   if (changed) ui.bufferChanged('ahead');
 }
 let _lookaheadRunning = false;
@@ -4477,69 +4487,62 @@ function _lookaheadShouldYield() {
   return !window.isPlaying || window._pocketLiveSynthActive === true || window._playPriority === true;
 }
 
-async function _ensurePlaybackLookahead() {
+async function _ensurePlaybackLookahead({ cacheOnly = false } = {}) {
   if (_lookaheadRunning) return;
-  if (!_isNeuralEngine(_resolveActiveEngine())) return;
-  if (window.BufferManager?.isActive) return;   // the full cacher already fills ahead of the cursor
-  if (_lookaheadShouldYield()) return;
-  const story = window.currentStory;
-  if (!story?.chapters) return;
-  // A pass that found the whole budget already rendered has nothing to add
-  // until the cursor moves; without this the audio clock re-read every slot
-  // from storage every two seconds.
-  const passKey = `${story.storyKey || story.title}::${window.currentChapterIndex}::${window.currentParagraphIndex}::${_effectiveVoiceForEngine(_resolveActiveEngine())}`;
+  const ctx = _runwayContext();
+  if (!ctx) return;
+  const manager = window.BufferManager;
+  const scanOnly = cacheOnly || manager?.isActive === true;
+  if (!scanOnly && _lookaheadShouldYield()) return;
+  const { story, engine, title, storyRef, voice, key } = ctx;
+  const playbackTag = _prosodyCacheTag(engine);
+  const stillHere = () => _runwayContext()?.key === key && _prosodyCacheTag(engine) === playbackTag;
+  const passKey = `${key}::${playbackTag}::${scanOnly ? manager?.cachedCount ?? 0 : 'playback'}`;
   if (_lookaheadSatisfiedFor === passKey) return;
+
+  const budget = _lookaheadBudget();
+  let c = ctx.chapter, p = ctx.paragraph;
+  let aheadParagraphs = 0;
+  let aheadWords = 0;
   _lookaheadRunning = true;
-  let interrupted = false;
   try {
-    // Must be the RESOLVED engine, not the literal. Pinned to 'pocket' this
-    const engine = _resolveActiveEngine();
-    const title = story.title;
-    const storyRef = story.storyKey || window.getStoryStableKey?.(story) || title;
-    const selVoice = _effectiveVoiceForEngine(engine);
-    let c = window.currentChapterIndex, p = window.currentParagraphIndex;
-    const budget = _lookaheadBudget();
-    let aheadParagraphs = 0;
-    let aheadWords = 0;
-    for (let i = 0; i < budget.paragraphs; i++) {
-      if (_lookaheadShouldYield()) { interrupted = true; break; }
-      if (aheadWords >= budget.words) break;
-      const nxt = _peekNextIndices(c, p);
-      if (!nxt) break;              // end of story
-      c = nxt.c; p = nxt.p;
+    for (let i = 0; i < budget.paragraphs && aheadWords < budget.words; i++) {
+      if (!stillHere() || (!scanOnly && _lookaheadShouldYield())) return;
+      const next = _peekNextIndices(c, p);
+      if (!next) break;
+      c = next.c;
+      p = next.p;
       const text = story.chapters[c]?.paragraphs?.[p];
-      if (!text || text.trim() === '' || _isMetaParagraph(text)) continue;
-      const slotWords = text.split(/\s+/).filter(Boolean).length;
-      const cleanVoice = resolveVoiceWithSentiment(engine, selVoice, text, { storyTitle: title, chapIdx: c, paraIdx: p });
-      // Already rendered under either render-mode tag? Then this slot is safe.
+      if (!text?.trim() || _isMetaParagraph(text)) continue;
+      const cleanVoice = resolveVoiceWithSentiment(engine, voice, text, { storyTitle: title, chapIdx: c, paraIdx: p });
       let cached = false;
       for (const tag of _prosodyCacheTagVariants(engine)) {
-        if (await getAudioChunk(storyRef, c, p, engine, cleanVoice + tag, text)) { cached = true; break; }
+        if (await getAudioChunk(storyRef, c, p, engine, cleanVoice + tag, text)) {
+          cached = true;
+          break;
+        }
       }
-      if (cached) {
-        aheadParagraphs += 1;
-        aheadWords += slotWords;
-        _publishNarrationAhead(aheadParagraphs, aheadWords, budget.paragraphs);
-        continue;
-      }
-      if (_lookaheadShouldYield()) { interrupted = true; break; }   // re-check right before committing the worker
-      const audioBlob = await window.generateChunk(text, cleanVoice, { storyTitle: title, chapIdx: c, paraIdx: p });
-      if (!audioBlob) { interrupted = true; break; }   // could not render it: stop here, the next pass retries
-      if (audioBlob) {
-        const cacheVoice = cleanVoice + (typeof _prosodyCacheTag === 'function' ? _prosodyCacheTag(engine) : '');
-        await saveAudioChunk(storyRef, c, p, engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, false, text).catch(() => {});
+      if (!stillHere()) return;
+      if (!cached) {
+        if (scanOnly) break;
+        if (_lookaheadShouldYield()) return;
+        _publishNarrationAhead(key, aheadParagraphs, aheadWords, budget.paragraphs);
+        const blob = await window.generateChunk(text, cleanVoice, { storyTitle: title, chapIdx: c, paraIdx: p });
+        if (!(blob instanceof Blob) || blob.pocketBestEffort || blob.size < 100) return;
+        const cacheVoice = blob.pocketCacheVoice || cleanVoice + _prosodyCacheTag(engine);
+        await saveAudioChunk(storyRef, c, p, engine, cacheVoice, blob, false, text);
+        if (!stillHere() || !_prosodyCacheTagVariants(engine).some((tag) => cleanVoice + tag === cacheVoice)) return;
         _lockNote('rendered');
-        aheadParagraphs += 1;
-        aheadWords += slotWords;
-        _publishNarrationAhead(aheadParagraphs, aheadWords, budget.paragraphs);
-        // It may be the very next paragraph: stage it now rather than at the boundary.
         _preloadNextParagraphAudio();
         window.Diagnostics?.log?.('INFO', 'Playback lookahead cached paragraph ahead of the cursor', { chapIdx: c, paraIdx: p });
       }
+      aheadParagraphs++;
+      aheadWords += text.split(/\s+/).filter(Boolean).length;
     }
-    if (!interrupted) _lookaheadSatisfiedFor = passKey;
-  } catch (e) {
-    window.Diagnostics?.log?.('WARN', 'Playback lookahead prefetch skipped', { error: e?.message || String(e) });
+    _publishNarrationAhead(key, aheadParagraphs, aheadWords, budget.paragraphs);
+    _lookaheadSatisfiedFor = passKey;
+  } catch (error) {
+    window.Diagnostics?.log?.('WARN', 'Playback lookahead prefetch skipped', { error: error?.message || String(error) });
   } finally {
     _lookaheadRunning = false;
   }
@@ -4668,7 +4671,7 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
             return _publishRunway(ctx, { ready, target: need, preparing: false, error: 'The voice could not render this paragraph.' });
           }
           const cacheVoice = cleanVoice + _prosodyCacheTag(ctx.engine);
-          await saveAudioChunk(ctx.storyRef, slot.c, slot.p, ctx.engine, blob.pocketCacheVoice || cacheVoice, blob, false, slot.text).catch(() => {});
+          await saveAudioChunk(ctx.storyRef, slot.c, slot.p, ctx.engine, blob.pocketCacheVoice || cacheVoice, blob, false, slot.text);
           if (stale()) return _runway;
         }
         ready += 1;

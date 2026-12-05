@@ -3,7 +3,7 @@
 // POCKET READER SERVICE WORKER (ES5 COMPATIBLE)
 // ==========================================
 
-var CACHE_NAME = 'pocket-reader-core-v423';
+var CACHE_NAME = 'pocket-reader-core-v427';
 var FORCE_REFRESH_REVISION = 412;
 
 // Production is served from a SUBPATH (alpharius6769.github.io/pocket-reader/),
@@ -133,9 +133,9 @@ var OPTIONAL_ASSETS = [
 // connection these are the most likely single fetch to fail -- and losing the
 // offline shell is a far worse outcome than re-fetching these on first play.
 var DEFERRED_ASSETS = [
-    'assets/js/buffer_manager.js?v=buffer-v175',
-    'assets/js/audio_core.js?v=audio-v312',
-    'assets/js/pocket_worker.js?v=pocket-worker-v159',
+    'assets/js/buffer_manager.js?v=buffer-v182',
+    'assets/js/audio_core.js?v=audio-v319',
+    'assets/js/pocket_worker.js?v=pocket-worker-v161',
     'assets/js/pocket_pcm_worklet.js?v=pcm-v2'
 ];
 
@@ -145,23 +145,23 @@ var CORE_ASSETS = [
     'assets/js/core_events.js?v=core-events-v11',
     'assets/js/tts_pronunciation_core.js?v=pron-v39',
     'assets/js/device_catalog.js?v=catalog-v14',
-    'assets/js/pocket_backend_policy.js?v=backend-v82',
+    'assets/js/pocket_backend_policy.js?v=backend-v85',
     'assets/js/pocket_performance_policy.js?v=performance-v2',
     'assets/js/safe_storage.js?v=safe-storage-v1',
     'assets/js/native_app_key.js?v=native-key-v1',
     'assets/js/diagnostics.js?v=diag-v9',
-    'assets/js/api_core.js?v=search-v57',
+    'assets/js/api_core.js?v=search-v58',
     'assets/js/engine_utils.js',
-    'assets/js/library_core.js?v=library-core-v16',
+    'assets/js/library_core.js?v=library-core-v18',
     'assets/js/data_transfer.js?v=transfer-v5',
-    'assets/js/device_setup.js?v=device-setup-v71',
-    'assets/js/library_manager.js?v=library-v135',
+    'assets/js/device_setup.js?v=device-setup-v73',
+    'assets/js/library_manager.js?v=library-v137',
     'assets/js/hmofa_masterlist.js?v=hmofa-list-v17',
     'assets/js/hmofa_catalog_core.js?v=hmofa-core-v4',
     'assets/js/hmofa_community.js?v=hmofa-community-v4',
     'assets/js/hmofa_preferences.js?v=hmofa-prefs-v6',
-    'assets/js/narration_runtime_loader.js?v=narration-loader-v189',
-    'assets/js/storage_core.js?v=storage-v76',
+    'assets/js/narration_runtime_loader.js?v=narration-loader-v193',
+    'assets/js/storage_core.js?v=storage-v81',
     // Imported, unversioned, by library_manager.js.
     'assets/js/motion_lite.js'
     /* __V2_APP_ASSETS__ */

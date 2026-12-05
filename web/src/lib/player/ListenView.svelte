@@ -132,7 +132,7 @@
       </div>
       {#if $deviceNoun === 'phone' && $player.state === 'playing'}
         {#if savedOffline}
-          <p class="ahead">Saved for offline. No live rendering needed.</p>
+          <p class="ahead">Saved for offline</p>
         {:else if $player.buffer.ready > 0}
           <p class="ahead">
             {$player.buffer.ready} {$player.buffer.ready === 1 ? 'paragraph' : 'paragraphs'} ready ahead.

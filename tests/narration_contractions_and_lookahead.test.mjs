@@ -111,10 +111,10 @@ test("worker salts the latent seed only on a retry, preserving determinism", asy
 
 test("playback lookahead prefetch exists and yields to live synthesis", async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /async function _ensurePlaybackLookahead\(\)/);
+  assert.match(audio, /async function _ensurePlaybackLookahead\(\{ cacheOnly = false \}/);
   // Never competes with the live paragraph's synthesis or a full cache job.
   assert.match(audio, /function _lookaheadShouldYield\(\)[\s\S]*?window\._pocketLiveSynthActive === true \|\| window\._playPriority === true/);
-  assert.match(audio, /if \(window\.BufferManager\?\.isActive\) return;/);
+  assert.match(audio, /const scanOnly = cacheOnly \|\| manager\?\.isActive === true;/);
   // Bounded depth (a runway, not the whole story).
   assert.match(audio, /const POCKET_PLAYBACK_LOOKAHEAD = \d+;/);
 });

@@ -1,17 +1,19 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v76';
+import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v81';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
   POCKET_THERMAL_HISTORY_LIMIT,
+  POCKET_THERMAL_MIN_AUDIO_SEC,
+  POCKET_THERMAL_RECENT_SAMPLES,
   writePocketExpressiveChoice,
   detectMobilePlatform,
   isMobileLikePlatform,
   isNeuralEngine as _isNeuralEngine,
-} from './pocket_backend_policy.js?v=backend-v82';
+} from './pocket_backend_policy.js?v=backend-v85';
 import { prLocal, prSession } from './safe_storage.js?v=safe-storage-v1';
 import { ui } from './core_events.js?v=core-events-v11';
-import { adoptNarrationPreset } from './library_core.js?v=library-core-v16';
+import { adoptNarrationPreset } from './library_core.js?v=library-core-v18';
 
 const POCKET_VOICES = window.POCKET_VOICES || [];
 const POCKET_DEFAULT_VOICE = window.POCKET_DEFAULT_VOICE || 'paul';
@@ -1069,6 +1071,9 @@ export const BufferManager = {
     this.itemsSynthesizedThisSession = 0;
     this.startTime = Date.now();
     this._thermalHistory = [];
+    this._thermalRuntime = null;
+    this._thermalSamplesSinceRest = 0;
+    this._thermalVerdict = null;
     this._coolingUntil = 0;
     // Prefer fewer, larger synthesis chunks while background-caching.
     window._pocketThroughputCache = true;
@@ -1118,7 +1123,13 @@ export const BufferManager = {
       setTimeout(() => window.dismissCachingModal?.(), 3500);
       return;
     }
-    this._prefetchQueueVoices();
+    if (mode === 'Permanent') {
+      const chapter = Number(window.currentChapterIndex) || 0;
+      const paragraph = Number(window.currentParagraphIndex) || 0;
+      const start = this.queue.findIndex((task) =>
+        task.chapIdx > chapter || (task.chapIdx === chapter && task.paraIdx >= paragraph));
+      if (start > 0) this.queue = this.queue.slice(start).concat(this.queue.slice(0, start));
+    }
     this.isActive = true;
     this.consecutiveErrors = 0;
     this.activeWorkers = 0;
@@ -1278,6 +1289,15 @@ export const BufferManager = {
     }
   },
 
+  getWorkProfile() {
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (this.mode !== 'Permanent' || document.hidden || window.isPlaying || conn?.saveData
+        || window.userProfile?.settings?.lowMemoryMode || window._isLowBattery?.()
+        || this._thermalSamplesSinceRest < POCKET_THERMAL_RECENT_SAMPLES
+        || this._thermalVerdict?.baselineRtf == null || this._thermalVerdict.ratio > 1.25) return undefined;
+    return { workMs: 60000, restMs: 10000 };
+  },
+
   _cacheThrottleDelay() {
     const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     if (window._pocketLiveSynthActive) return 750;
@@ -1294,8 +1314,18 @@ export const BufferManager = {
   // the baseline. Entries reflect pure pipeline speed (rests are excluded), so
   // a rising real-time factor means the SoC itself is slowing down.
   _recordThermalSample(telemetry) {
-    if (!telemetry || telemetry.backend === 'webgpu') return;
-    if (!Number.isFinite(telemetry.realTimeFactor) || telemetry.realTimeFactor <= 0) return;
+    if (!telemetry) return;
+    const runtime = `${telemetry.backend}:${telemetry.wasmThreads}:${telemetry.decodePath}`;
+    if (this._thermalRuntime !== runtime) {
+      this._thermalRuntime = runtime;
+      this._thermalHistory = [];
+      this._thermalSamplesSinceRest = 0;
+      this._thermalVerdict = null;
+    }
+    if (telemetry.backend !== 'wasm') return;
+    if (!Number.isFinite(telemetry.realTimeFactor) || telemetry.realTimeFactor <= 0
+        || !(telemetry.audioDurationSec >= POCKET_THERMAL_MIN_AUDIO_SEC)) return;
+    this._thermalSamplesSinceRest++;
     if (!this._thermalHistory) this._thermalHistory = [];
     this._thermalHistory.push({
       realTimeFactor: telemetry.realTimeFactor,
@@ -1350,6 +1380,7 @@ export const BufferManager = {
     if (!this._backendPreparationPromise) {
       this._backendPreparationPromise = (async () => {
         this._showModalStatus('Loading the narration engine for uncached audio...');
+        this._prefetchQueueVoices();
         await window.ensurePocketBackendOptimized?.(voice);
         if (gen !== this._generation || !this.isActive) return;
         let workers = 1;
@@ -1498,7 +1529,7 @@ export const BufferManager = {
         if (gen !== this._generation || !this.isActive) return;
         this._currentSynthStartedAt = null;
         this._lastSynthMs = Math.round(performance.now() - synthStartedAt);
-        const diag = window._lastPocketSynthTelemetry || null;
+        const diag = audioBlob?.pocketSynthesis || null;
         if (diag) {
           this._lastSynthTelemetry = diag;
           this._recordThermalSample(diag);
@@ -1606,7 +1637,10 @@ export const BufferManager = {
       await this._prefetchNextVoice();
       if (gen !== this._generation || !this.isActive) return;
       const thermal = evaluateCpuThermalRest(this._thermalHistory || []);
-      if (thermal.rest && this.isActive && this.cachedCount < this.totalToCache) {
+      this._thermalVerdict = thermal;
+      if (thermal.rest && this._thermalSamplesSinceRest >= POCKET_THERMAL_RECENT_SAMPLES
+          && this.isActive && this.cachedCount < this.totalToCache) {
+        this._thermalSamplesSinceRest = 0;
         // The chip is running hot enough to throttle itself: give it a real
         // rest. Plain setTimeout on purpose — background timer throttling can
         // only stretch the pause, and extra cooling time is harmless.

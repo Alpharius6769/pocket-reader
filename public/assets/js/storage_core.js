@@ -1,4 +1,4 @@
-import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v82';
+import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v85';
 import { ui } from './core_events.js?v=core-events-v11';
 
 const DB_NAME = 'PocketReaderDB';
@@ -770,28 +770,45 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
       const tx = db.transaction('audio_chunks', pin ? 'readwrite' : 'readonly');
       const store = tx.objectStore('audio_chunks');
       const key = getAudioKey(storyTitle, chapIdx, paraIdx, engine, voice);
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const found = req.result;
-        if (!found) { resolve(null); return; }
+      const legacyStart = engine === 'pocket' && typeof voice === 'string' && voice.includes('#narrv') ? key.lastIndexOf('-vs') : -1;
+      const readRecord = (found, recordKey) => {
+        if (!found) return false;
         // Chunks written before fingerprinting existed carry no textHash. Treat
         // those as usable rather than wiping every user's cached narration on
         // upgrade; from here on every new chunk is verifiable.
         if (expected && found.textHash && found.textHash !== expected) {
-          deleteAudioChunk(key).catch(() => {});
-          resolve(null);
-          return;
+          deleteAudioChunk(recordKey).catch(() => {});
+          return false;
         }
         const blob = found.blob || (found.audioBytes instanceof ArrayBuffer
           ? new Blob([found.audioBytes], { type: found.audioType })
           : null);
-        if (pin && blob && !found.isPermanent) {
+        if (!(blob instanceof Blob) || blob.size < 100) return false;
+        if (pin && !found.isPermanent) {
           tx.oncomplete = () => resolve(blob);
           tx.onerror = tx.onabort = () => resolve(null);
-          store.put({ ...found, isPermanent: true, storyRef: storyTitle, timestamp: Date.now() }, key);
-          return;
+          store.put({ ...found, isPermanent: true, storyRef: storyTitle, timestamp: Date.now() }, recordKey);
+        } else {
+          resolve(blob);
         }
-        resolve(blob);
+        return true;
+      };
+      const req = store.get(key);
+      req.onsuccess = () => {
+        if (readRecord(req.result, key)) return;
+        if (legacyStart < 0) { resolve(null); return; }
+        const prefix = key.slice(0, legacyStart) + '-wt';
+        const suffix = key.slice(legacyStart);
+        const request = store.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) { resolve(null); return; }
+          const tail = String(cursor.key).slice(prefix.length);
+          if (!/^\d+-/.test(tail) || tail.replace(/^\d+/, '') !== suffix || !readRecord(cursor.value, cursor.key)) {
+            cursor.continue();
+          }
+        };
+        request.onerror = () => resolve(null);
       };
       req.onerror = () => resolve(null);
     } catch (e) {

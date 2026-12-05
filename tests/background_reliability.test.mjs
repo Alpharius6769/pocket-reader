@@ -74,6 +74,7 @@ test('an urgent playback attempt dispatches through the bulk cooldown', async ()
   const worker = { cacheRuntime: {} };
   const dispatch = new Function('waitCalls', 'renders', 'worker', `
     let _pocketWorkEpoch = 0;
+    const window = {};
     const _canRunPocketWork = () => true;
     const _narrationWorkBudget = { delay: () => { waitCalls.push(true); return 0; } };
     const ensurePocketVoiceLoaded = async (voice) => voice;

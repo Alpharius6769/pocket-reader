@@ -32,3 +32,22 @@ test('sustained rendering spends a shared budget before resting', () => {
   endAfterRest();
   assert.equal(budget.delay(), 0);
 });
+
+test('a stable foreground cache can take shorter rests and tighten immediately in the background', () => {
+  let now = 0;
+  const budget = createNarrationWorkBudget({ now: () => now, workMs: 30, restMs: 15 });
+  const foreground = { workMs: 60, restMs: 10 };
+  const end = budget.start(foreground);
+  now = 35;
+  end();
+  assert.equal(budget.delay(foreground), 0);
+  assert.equal(budget.delay(), 15);
+
+  const endNext = budget.start(foreground);
+  now = 60;
+  endNext();
+  assert.equal(budget.delay(foreground), 10);
+  now = 70;
+  assert.equal(budget.delay(foreground), 0);
+  assert.equal(budget.delay(), 5);
+});

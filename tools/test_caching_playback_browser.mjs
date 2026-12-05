@@ -132,8 +132,8 @@ try {
       return new Blob([new Uint8Array(256)], { type: 'audio/wav' });
     };
 
-    const storageModule = await import('/assets/js/storage_core.js?v=storage-v76');
-    await import('/assets/js/buffer_manager.js?v=buffer-v175');
+    const storageModule = await import('/assets/js/storage_core.js?v=storage-v81');
+    await import('/assets/js/buffer_manager.js?v=buffer-v182');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{
@@ -238,6 +238,22 @@ try {
     const promoted = !!await storageModule.getAudioChunk(storyC.storyKey, 0, 0, 'pocket', 'alba', firstText);
     const background = { cachedWhileHidden, hiddenRenders, checkpointMode: checkpoint?.mode, promoted, finished: storyC.audioCached };
 
+    const canonicalVoice = 'alba#narrv26-backendv2-mmfp16-accel-v5-vsfixture-sent-prfixture';
+    const legacyVoice = canonicalVoice.replace('-vsfixture', '-wt4-vsfixture');
+    const legacyText = 'This cached paragraph should work after the worker thread count changes.';
+    await storageModule.saveAudioChunk('legacy-cache-fixture', 0, 0, 'pocket', legacyVoice, makeAudio(), false, legacyText);
+    const legacyRecovered = await storageModule.getAudioChunk('legacy-cache-fixture', 0, 0, 'pocket', canonicalVoice, legacyText, { pin: true });
+    await storageModule.clearAudioCache(false, true);
+    const legacyPinned = await storageModule.getAudioChunk('legacy-cache-fixture', 0, 0, 'pocket', canonicalVoice, legacyText);
+    const wrongDecoder = await storageModule.getAudioChunk('legacy-cache-fixture', 0, 0, 'pocket', canonicalVoice.replace('mmfp16', 'mmint8'), legacyText);
+    const wrongText = await storageModule.getAudioChunk('legacy-cache-fixture', 0, 0, 'pocket', canonicalVoice, 'An entirely different paragraph.');
+    const legacyCache = {
+      recovered: legacyRecovered?.size === 256,
+      pinned: legacyPinned?.size === 256,
+      wrongDecoder: Boolean(wrongDecoder),
+      wrongText: Boolean(wrongText),
+    };
+
     const storyD = makeStory('browser-cache-partial', 2);
     window.currentStory = storyD;
     const attempts = [];
@@ -268,6 +284,7 @@ try {
       background,
       partial,
       repairedSave,
+      legacyCache,
       repairedNarration: {
         text: repairedText,
         clean: repairedText.includes('The first real sentence.')
@@ -300,6 +317,10 @@ try {
     && result.repairedSave.done === 2
     && result.repairedSave.markedComplete === true
     && result.repairedSave.repairs.join(',') === '0'
+    && result.legacyCache.recovered
+    && result.legacyCache.pinned
+    && !result.legacyCache.wrongDecoder
+    && !result.legacyCache.wrongText
     && result.repairedNarration.clean
     && pageErrors.length === 0;
 

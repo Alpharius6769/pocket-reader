@@ -9,7 +9,7 @@ import {
   POCKET_DEVICE_SETUP_KEY,
   isIosLikePlatform,
   detectMobilePlatform,
-} from './pocket_backend_policy.js?v=backend-v82';
+} from './pocket_backend_policy.js?v=backend-v85';
 const SETTINGS_RISK_ACK_KEY = 'pr_settings_risk_ack_v1';
 const SUPPORT_NOTICE_KEY = 'pr_device_support_notice_v2';
 const PROFILE_HANDOFF_KEY = 'pr_device_profile_handoff_v1';

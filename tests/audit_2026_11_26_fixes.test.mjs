@@ -75,7 +75,7 @@ test('a lock-screen Play while the app believes it is playing recovers a stall (
 test('the next paragraph is staged again on the audio clock and after each render (16)', () => {
   const pump = audio.slice(audio.indexOf('export function _onAudioClockPump()'), audio.indexOf('window._onAudioClockPump = _onAudioClockPump;'));
   assert.match(pump, /_preloadNextParagraphAudio\(\);\s*_ensurePlaybackLookahead\(\);/);
-  const lookahead = audio.slice(audio.indexOf('async function _ensurePlaybackLookahead()'), audio.indexOf('window._ensurePlaybackLookahead = _ensurePlaybackLookahead;'));
+  const lookahead = audio.slice(audio.indexOf('async function _ensurePlaybackLookahead('), audio.indexOf('window._ensurePlaybackLookahead = _ensurePlaybackLookahead;'));
   assert.match(lookahead, /await saveAudioChunk\([^\n]+\n[\s\S]*?_preloadNextParagraphAudio\(\);/);
 });
 
@@ -102,7 +102,7 @@ test('phones render ahead by listening time, desktop keeps eight paragraphs (19)
   assert.match(audio, /const POCKET_PLAYBACK_LOOKAHEAD = 8;/);
   assert.match(audio, /const POCKET_LOCKSAFE_LOOKAHEAD_WORDS = \d{4};/);
   assert.match(audio, /return _preferDirectMobileMediaPlayback\(\)\s*\? \{ paragraphs: POCKET_LOCKSAFE_LOOKAHEAD_PARAGRAPHS, words: POCKET_LOCKSAFE_LOOKAHEAD_WORDS \}\s*: \{ paragraphs: POCKET_PLAYBACK_LOOKAHEAD, words: Infinity \};/);
-  assert.match(audio, /if \(aheadWords >= budget\.words\) break;/);
+  assert.match(audio, /i < budget\.paragraphs && aheadWords < budget\.words/);
   // A satisfied pass must not re-read every slot from storage every 2 s.
   assert.match(audio, /if \(_lookaheadSatisfiedFor === passKey\) return;/);
 });

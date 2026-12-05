@@ -7,8 +7,8 @@ export function ensureNarrationRuntime() {
   if (window.__pocketNarrationRuntimeLoaded === true) return Promise.resolve(true);
   if (narrationRuntimePromise) return narrationRuntimePromise;
 
-  narrationRuntimePromise = import('./audio_core.js?v=audio-v312')
-    .then(() => import('./buffer_manager.js?v=buffer-v175'))
+  narrationRuntimePromise = import('./audio_core.js?v=audio-v319')
+    .then(() => import('./buffer_manager.js?v=buffer-v182'))
     .then(() => {
       window.__pocketNarrationRuntimeLoaded = true;
       return true;

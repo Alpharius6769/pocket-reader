@@ -8,7 +8,7 @@ import {
   selectNarrationEngine,
   writeDeclaredDevice,
   migrateNarrationEngine,
-} from './pocket_backend_policy.js?v=backend-v82';
+} from './pocket_backend_policy.js?v=backend-v85';
 
 const _prLogicalCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 2;
 // Routed through the shared platform helper so a stock iPad — which reports a

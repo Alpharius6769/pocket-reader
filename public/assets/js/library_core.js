@@ -14,7 +14,7 @@
  * Pure functions first, so the identity and size code can be tested in Node;
  * the few window globals at the bottom are published only in a browser.
  */
-import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v82';
+import { isMobileLikePlatform } from './pocket_backend_policy.js?v=backend-v85';
 import { prLocal } from './safe_storage.js?v=safe-storage-v1';
 
 export const PROFILE_SCHEMA_VERSION = 3;

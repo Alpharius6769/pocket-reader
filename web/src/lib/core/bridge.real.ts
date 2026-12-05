@@ -279,8 +279,7 @@ export class RealBridge implements CoreBridge {
     on(E.PARAGRAPH, () => queueMicrotask(() => this.onParagraph()));
     on(E.BUFFER, (d: any) => {
       if (d.state !== 'ahead' || !w.currentStory) return;
-      const ahead = w.getNarrationAhead?.() || {};
-      this.emit('buffer', { storyKey: keyOf(w.currentStory), ready: Number(ahead.paragraphs) || 0, target: Number(ahead.target) || 0 });
+      this.publishNarrationAhead();
     });
     on(E.PLAYSTATE, (d: any) => this.setState(d.playing ? 'playing' : this.state === 'ended' ? 'ended' : 'paused'));
     on(E.PLAY_LOADING, (d: any) => {
@@ -335,9 +334,7 @@ export class RealBridge implements CoreBridge {
       const state: CacheState = total > 0 && done >= total ? 'complete' : d.active && !d.paused ? 'caching'
         : done > 0 || d.skipped > 0 ? 'partial' : 'none';
       this.emit('caching-progress', { storyKey, state, done, total });
-      const target = Number(w.getPocketPlaybackReadyCount?.(total)) || 0;
-      const ready = done;
-      this.emit('buffer', { storyKey, ready, target });
+      if (d.mode === 'Permanent' && !document.hidden) void w._ensurePlaybackLookahead?.({ cacheOnly: true });
     });
 
     this.engine = { engine: activeEngine(), status: this.engineStatusNow(), ...(deviceVoiceActive() ? { deviceVoice: true } : {}) };
@@ -483,10 +480,17 @@ export class RealBridge implements CoreBridge {
     return n;
   }
 
+  private publishNarrationAhead() {
+    if (!w.currentStory) return;
+    const ahead = w.getNarrationAhead?.() || {};
+    this.emit('buffer', { storyKey: keyOf(w.currentStory), ready: Number(ahead.paragraphs) || 0, target: Number(ahead.target) || 0 });
+  }
+
   private onParagraph() {
     const story = w.currentStory;
     if (!story) return;
     this.emit('runway', this.getRunway());
+    this.publishNarrationAhead();
     const pos = position();
     const chapters = Array.isArray(story.chapters) ? story.chapters : [];
     this.emit('paragraph', {
