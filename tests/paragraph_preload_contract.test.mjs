@@ -113,8 +113,53 @@ test('mobile preloading skips metadata and keeps a bounded queue', async () => {
   const source = await read('public/assets/js/audio_core.js');
   const preload = slice(source, 'async function _preloadNextParagraphAudio()', 'window._preloadNextParagraphAudio =');
   assert.match(source, /const MOBILE_PRELOADED_PARAGRAPHS = 3;/);
-  assert.match(preload, /text\?\.trim\(\) && !_isMetaParagraph\(text\)/);
+  assert.match(preload, /text\?\.trim\(\) && !_isMetaParagraph\(text, next\.c\)/);
   assert.match(preload, /slots\.length < limit && scanned < PRELOAD_MAX_SCAN/);
   assert.match(preload, /bytes \+ found\.size > PRELOAD_MAX_BYTES/);
   assert.match(preload, /generation !== _preloadGeneration/);
+});
+
+test('lookahead stops at the first playable gap and follows playback past empty chapters', async () => {
+  const source = await read('public/assets/js/audio_core.js');
+  const detector = slice(source, 'export function isMetaParagraph(', 'function _encodeWAV(').replace('export ', '');
+  const peek = slice(source, 'function _peekNextIndices(', '// Live playback must always win');
+  const scan = slice(source, 'async function _ensurePlaybackLookahead(', 'window._ensurePlaybackLookahead =');
+  const advance = slice(source, 'function _advanceIndices()', 'function _finishStory()');
+  const run = new Function('story', 'firstCached', `
+    const window = { currentStory: story, currentChapterIndex: 0, currentParagraphIndex: 0 };
+    const ctx = { key: story.title, story, engine: 'pocket', chapter: 0, paragraph: 0 };
+    const _runwayContext = () => ctx;
+    const _lookaheadBudget = () => ({ paragraphs: 60, words: 2300 });
+    const _prosodyCacheTag = () => 'tag';
+    const _prosodyCacheTagVariants = () => ['tag'];
+    const resolveVoiceWithSentiment = () => 'eve';
+    const getStoryAudioChunk = async (_ref, _title, _chapter, paragraph) => paragraph >= firstCached;
+    let ready = -1;
+    let _lookaheadRunning = false;
+    let _lookaheadSatisfiedFor = null;
+    const _publishNarrationAhead = (_key, count) => { ready = count; };
+    ${detector}
+    ${peek}
+    ${scan}
+    ${advance}
+    return async () => {
+      await _ensurePlaybackLookahead({ cacheOnly: true });
+      _advanceIndices();
+      const chapter = window.currentChapterIndex;
+      const paragraph = window.currentParagraphIndex;
+      return { ready, chapter, paragraph, playable: !_isMetaParagraph(story.chapters[chapter].paragraphs[paragraph]) };
+    };
+  `);
+  const start = { title: 'New Orders', paragraphs: ['They waited for the messenger.'] };
+  const next = {
+    title: 'Departure',
+    paragraphs: ['New orders arrived.', ...Array.from({ length: 17 }, (_, i) => `The lights shone beside carriage ${i + 1}.`)],
+  };
+  assert.deepEqual(await run({ title: 'Night train', chapters: [start, next] }, 1)(), {
+    ready: 0, chapter: 1, paragraph: 0, playable: true,
+  });
+  const empty = { title: 'Between stops', paragraphs: [] };
+  assert.deepEqual(await run({ title: 'Night train', chapters: [start, empty, next] }, 0)(), {
+    ready: 18, chapter: 2, paragraph: 0, playable: true,
+  });
 });

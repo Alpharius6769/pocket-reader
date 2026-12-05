@@ -4478,7 +4478,10 @@ function _peekNextIndices(c, p) {
   const story = window.currentStory;
   if (!story?.chapters?.[c]?.paragraphs) return null;
   if (p + 1 < story.chapters[c].paragraphs.length) return { c, p: p + 1 };
-  if (c + 1 < story.chapters.length && story.chapters[c + 1]?.paragraphs?.length) return { c: c + 1, p: 0 };
+  // A source can retain empty chapters to preserve the original numbering.
+  for (let next = c + 1; next < story.chapters.length; next++) {
+    if (story.chapters[next]?.paragraphs?.length) return { c: next, p: 0 };
+  }
   return null;
 }
 
@@ -4513,7 +4516,7 @@ async function _ensurePlaybackLookahead({ cacheOnly = false } = {}) {
       c = next.c;
       p = next.p;
       const text = story.chapters[c]?.paragraphs?.[p];
-      if (!text?.trim() || _isMetaParagraph(text)) continue;
+      if (!text?.trim() || _isMetaParagraph(text, c)) continue;
       const cleanVoice = resolveVoiceWithSentiment(engine, voice, text, { storyTitle: title, chapIdx: c, paraIdx: p });
       let cached = false;
       for (const tag of _prosodyCacheTagVariants(engine)) {
@@ -4583,7 +4586,7 @@ function _runwaySlots(ctx, target) {
   let pos = { c: ctx.chapter, p: ctx.paragraph };
   while (pos && slots.length < target) {
     const text = ctx.story.chapters[pos.c]?.paragraphs?.[pos.p];
-    if (text && text.trim() && !_isMetaParagraph(text)) slots.push({ c: pos.c, p: pos.p, text });
+    if (text && text.trim() && !_isMetaParagraph(text, pos.c)) slots.push({ c: pos.c, p: pos.p, text });
     pos = _peekNextIndices(pos.c, pos.p);
   }
   return slots;
@@ -5182,7 +5185,7 @@ async function _preloadNextParagraphAudio() {
   let next = _peekNextIndices(startChapter, startParagraph);
   for (let scanned = 0; next && slots.length < limit && scanned < PRELOAD_MAX_SCAN; scanned++) {
     const text = story.chapters[next.c]?.paragraphs?.[next.p];
-    if (text?.trim() && !_isMetaParagraph(text)) {
+    if (text?.trim() && !_isMetaParagraph(text, next.c)) {
       const cleanVoice = resolveVoiceWithSentiment(engine, selVoice, text, {
         storyTitle: title, chapIdx: next.c, paraIdx: next.p,
       });
@@ -5269,31 +5272,13 @@ function _handleParagraphEnd() {
 }
 
 function _advanceIndices() {
-  const story = window.currentStory;
-  if (!story) return false;
   const c = window.currentChapterIndex;
-  const p = window.currentParagraphIndex;
-
-  if (!story.chapters || !story.chapters[c] || !story.chapters[c].paragraphs) return false;
-
-  if (p + 1 < story.chapters[c].paragraphs.length) {
-    window.currentParagraphIndex++;
-    return true;
-  }
-  // Walk forward past any chapter with nothing to read. A chapter can legitimately
-  // arrive empty -- a source body the parser could not read, a curated .json that
-  // never passed through normalizeStoryChapters -- and it is deliberately KEPT in
-  // the array so every chapter number after it stays true. Landing on one used to
-  // hand playCurrentParagraph an undefined paragraph, which ends narration at the
-  // gap instead of reading on.
-  for (let next = c + 1; next < story.chapters.length; next++) {
-    if (!story.chapters[next]?.paragraphs?.length) continue;
-    window.currentChapterIndex = next;
-    window.currentParagraphIndex = 0;
-    window.incrementDeviceStat?.('chaptersCompleted', 1);
-    return true;
-  }
-  return false;
+  const next = _peekNextIndices(c, window.currentParagraphIndex);
+  if (!next) return false;
+  window.currentChapterIndex = next.c;
+  window.currentParagraphIndex = next.p;
+  if (next.c !== c) window.incrementDeviceStat?.('chaptersCompleted', 1);
+  return true;
 }
 
 function _finishStory() {
@@ -5770,13 +5755,9 @@ export function isMetaParagraph(text, storyTitle = null, chapterTitle = null, st
 
 window.isMetaParagraph = isMetaParagraph;
 
-function _isMetaParagraph(text) {
-  // The current story and chapter give the detector its title-echo context.
+function _isMetaParagraph(text, chapter = window.currentChapterIndex) {
   const story = window.currentStory;
-  const chapTitle = (story && story.chapters && story.chapters[window.currentChapterIndex])
-    ? story.chapters[window.currentChapterIndex].title
-    : null;
-  return isMetaParagraph(text, story ? story.title : null, chapTitle, story ? story.author : null);
+  return isMetaParagraph(text, story?.title, story?.chapters?.[chapter]?.title, story?.author);
 }
 
 /**

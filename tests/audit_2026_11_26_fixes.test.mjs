@@ -25,7 +25,7 @@ test('the non-story paragraph filter exists in the narration core', () => {
   // It lived in ui_controller.js, was deleted with it, and both callers fell
   // back to "skip only empty paragraphs" without anything failing.
   assert.match(audio, /window\.isMetaParagraph = isMetaParagraph;/);
-  assert.match(audio, /return isMetaParagraph\(text, story \? story\.title : null, chapTitle, story \? story\.author : null\);/);
+  assert.match(audio, /return isMetaParagraph\(text, story\?\.title, story\?\.chapters\?\.\[chapter\]\?\.title, story\?\.author\);/);
 });
 
 test('the filter skips metadata and keeps story text', () => {

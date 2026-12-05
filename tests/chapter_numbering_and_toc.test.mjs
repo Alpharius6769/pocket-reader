@@ -113,7 +113,8 @@ test('a scraped story with no contents section is untouched', () => {
 
 test('narration walks past a chapter with no paragraphs', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /for \(let next = c \+ 1; next < story\.chapters\.length; next\+\+\) \{\s*\n\s*if \(!story\.chapters\[next\]\?\.paragraphs\?\.length\) continue;/);
+  const advance = audio.slice(audio.indexOf('function _advanceIndices()'), audio.indexOf('function _finishStory()'));
+  assert.match(advance, /_peekNextIndices\(c, window\.currentParagraphIndex\)/);
 });
 
 // ── FicHub rejects a scheme-less query ──────────────────────────────────────
