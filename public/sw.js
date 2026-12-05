@@ -3,7 +3,7 @@
 // POCKET READER SERVICE WORKER (ES5 COMPATIBLE)
 // ==========================================
 
-var CACHE_NAME = 'pocket-reader-core-v432';
+var CACHE_NAME = 'pocket-reader-core-v433';
 var FORCE_REFRESH_REVISION = 431;
 
 // Production is served from a SUBPATH (alpharius6769.github.io/pocket-reader/),

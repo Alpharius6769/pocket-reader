@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { setBridge } from './lib/core';
 import { MockBridge } from './lib/core/bridge.mock';
 import { connectStores } from './lib/stores/wire';
 import { ui } from './lib/stores/ui';
+import { createGreetingCycle, HOME_GREETINGS } from './lib/virtue/greetings';
 
 let b: MockBridge;
 let off: () => void;
@@ -26,6 +27,64 @@ afterEach(() => {
   cleanup();
   off?.();
   b?.dispose();
+  vi.restoreAllMocks();
+});
+
+describe('companion greetings', () => {
+  const bubble = () => screen.getByRole('button', { name: /^Virtue says / });
+  const line = () => bubble().querySelector('.said')?.textContent;
+
+  beforeEach(() => { localStorage.removeItem('pr_companion_greeting_cycle_v1'); });
+
+  it('uses the whole shuffled pool without repeating across app launches', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const firstCycle = HOME_GREETINGS.map(() => createGreetingCycle()());
+    expect(new Set(firstCycle)).toEqual(new Set(HOME_GREETINGS));
+    expect(new Set(firstCycle).size).toBe(HOME_GREETINGS.length);
+    expect(createGreetingCycle()()).not.toBe(firstCycle.at(-1));
+  });
+
+  it('advances on browser returns and taps while keeping the line when switching tabs', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    await boot();
+    const initial = line();
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    await fireEvent.click(nav.getByRole('button', { name: /Library$/ }));
+    await fireEvent.click(nav.getByRole('button', { name: 'Home' }));
+    expect(line()).toBe(initial);
+
+    await fireEvent.click(nav.getByRole('button', { name: /Library$/ }));
+    hidden.mockReturnValue(true);
+    await fireEvent(document, new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    await fireEvent(document, new Event('visibilitychange'));
+    await fireEvent(window, new Event('pageshow'));
+    await fireEvent.click(nav.getByRole('button', { name: 'Home' }));
+    expect(line()).not.toBe(initial);
+    expect(JSON.parse(localStorage.getItem('pr_companion_greeting_cycle_v1')!).remaining).toHaveLength(HOME_GREETINGS.length - 2);
+
+    await fireEvent(window, new Event('pagehide'));
+    const beforePageShow = line();
+    await fireEvent(window, new Event('pageshow'));
+    expect(line()).not.toBe(beforePageShow);
+    const beforeTap = line();
+    await fireEvent.click(bubble());
+    expect(line()).not.toBe(beforeTap);
+  });
+
+  it('respects quiet and hidden companion settings', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    await boot();
+    await b.setSettings({ companionChatter: 'quiet' });
+    const before = line();
+    hidden.mockReturnValue(true);
+    await fireEvent(document, new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    await fireEvent(document, new Event('visibilitychange'));
+    expect(line()).toBe(before);
+    await b.setSettings({ companion: 'none' });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Virtue says / })).toBeNull());
+  });
 });
 
 describe('App shell', () => {

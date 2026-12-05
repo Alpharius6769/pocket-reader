@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { settings } from './lib/stores/settings';
   import { ui, type Tab } from './lib/stores/ui';
   import TabBar from './lib/components/TabBar.svelte';
@@ -19,11 +19,42 @@
   import StorySheet from './lib/library/StorySheet.svelte';
   import PreviewSheet from './lib/library/PreviewSheet.svelte';
   import Ao3FiltersSheet from './lib/discover/Ao3FiltersSheet.svelte';
+  import { createGreetingCycle, DEFAULT_GREETING } from './lib/virtue/greetings';
 
   interface Props {
     sim?: boolean;
   }
   let { sim = false }: Props = $props();
+
+  const nextGreeting = createGreetingCycle();
+  let homeGreeting = $state(DEFAULT_GREETING);
+
+  function showGreeting() {
+    homeGreeting = nextGreeting();
+  }
+
+  onMount(() => {
+    let away = document.hidden;
+    const leave = () => { away = true; };
+    const greet = () => {
+      if ($settings?.onboarded && $settings.companion === 'virtue' && $settings.companionChatter === 'normal') showGreeting();
+    };
+    const returnToApp = () => {
+      if (document.hidden || !away) return;
+      away = false;
+      greet();
+    };
+    const visibility = () => { if (document.hidden) leave(); else returnToApp(); };
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('pageshow', returnToApp);
+    if (!away) greet();
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', leave);
+      window.removeEventListener('pageshow', returnToApp);
+    };
+  });
 
   // Theme: 'system' follows prefers-color-scheme through CSS; explicit choices pin it.
   $effect(() => {
@@ -69,7 +100,7 @@
 
 <div class="app">
   {#if $ui.tab === 'listen'}
-    <Listen />
+    <Listen greetingLine={homeGreeting} onNextGreeting={showGreeting} />
   {:else if $ui.tab === 'player'}
     <Player />
   {:else if $ui.tab === 'library'}

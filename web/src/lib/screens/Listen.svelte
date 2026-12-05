@@ -12,7 +12,6 @@
   import { settings } from '../stores/settings';
   import { ui, openNowPlaying, openSheet, setTab, say } from '../stores/ui';
   import { greeting, listenTime, percent, progressLabel } from '../format';
-  import { LINES } from '../virtue/sprites';
   import Cover from '../components/Cover.svelte';
   import PlayButton from '../components/PlayButton.svelte';
   import Virtue from '../components/Virtue.svelte';
@@ -20,7 +19,7 @@
 
   let achievements = $state<Achievement[]>([]);
   let stats = $state<ListeningStats | null>(null);
-  let lineIndex = $state(0);
+  let { greetingLine, onNextGreeting }: { greetingLine: string; onNextGreeting: () => void } = $props();
 
   onMount(async () => {
     [achievements, stats] = await Promise.all([bridge().listAchievements(), bridge().getStats()]);
@@ -38,15 +37,12 @@
   const remainingWords = $derived(hero?.story.words ? Math.round(hero.story.words * (1 - heroProgress)) : 0);
   const unlocked = $derived(achievements.filter((a) => a.unlockedAt).length);
 
-  // Companion: use the latest line the app asked her to say, else cycle greetings.
-  const idle = [...(LINES.waving ?? []), ...(LINES.holding ?? []), ...(LINES.wink ?? [])];
-  const fresh = $derived($ui.virtue.line && Date.now() - $ui.virtue.at < 15_000);
-  const line = $derived(fresh ? $ui.virtue.line! : idle[lineIndex % idle.length]);
+  const line = $derived($ui.virtue.line && Date.now() - $ui.virtue.at < 15_000 ? $ui.virtue.line : greetingLine);
 
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
   function nextLine() {
-    lineIndex += 1;
+    onNextGreeting();
     say('talking', null);
   }
 
@@ -77,7 +73,7 @@
 
   {#if $settings?.companion !== 'none'}
     <section class="companion" aria-label="Virtue">
-      <button class="bubble" type="button" onclick={nextLine} aria-label="Virtue says: {line}. Tap for more.">
+      <button class="bubble" type="button" onclick={nextLine} aria-label={`Virtue says ${line} Tap for more.`}>
         <span class="who">Virtue</span>
         <span class="said">{line}</span>
       </button>
@@ -112,7 +108,7 @@
     </section>
   {:else if $library.loaded}
     <section class="empty card">
-      <Virtue mood="waving" line="Hello!" height={220} />
+      {#if $settings?.companion !== 'none'}<Virtue mood="waving" height={220} />{/if}
       <h2>Your shelf is empty</h2>
       <p class="muted">Find something on Discover, or bring your own file. Everything stays on this {$deviceNoun}.</p>
       <div class="empty-cta">

@@ -36,7 +36,7 @@
     "sha256": "99b48eec0d1ae3de"
   },
   "engine_utils.js": {
-    "version": "sw-432",
+    "version": "sw-433",
     "sha256": "95bfb4bd4fb1efd6"
   },
   "hmofa_catalog_core.js": {
@@ -68,7 +68,7 @@
     "sha256": "c47615a99828dd2e"
   },
   "motion_lite.js": {
-    "version": "sw-432",
+    "version": "sw-433",
     "sha256": "e2f5de2ef85912f1"
   },
   "narration_runtime_loader.js": {
@@ -80,7 +80,7 @@
     "sha256": "f5f6c2d8666d18c0"
   },
   "ort_memory_probe_worker.js": {
-    "version": "sw-432",
+    "version": "sw-433",
     "sha256": "73b4f0dec5687477"
   },
   "pocket_backend_policy.js": {
@@ -112,7 +112,7 @@
     "sha256": "c13cba99b640b8f7"
   },
   "sw.js": {
-    "version": "sw-432",
-    "sha256": "f484aa4f087879b6"
+    "version": "sw-433",
+    "sha256": "9038a1f992dcf2c9"
   }
 }
