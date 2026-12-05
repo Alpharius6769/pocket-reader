@@ -754,7 +754,7 @@ async function deleteAudioChunk(key) {
   });
 }
 
-export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null, { pin = false } = {}) {
+export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null, { pin = false, requireFingerprint = false } = {}) {
   // Never reject: any storage failure (e.g. iOS private mode, DB blocked) is
   // treated as a cache miss so playback falls through to live synthesis instead
   // of pausing on every paragraph.
@@ -772,7 +772,7 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
       const key = getAudioKey(storyTitle, chapIdx, paraIdx, engine, voice);
       const legacyStart = engine === 'pocket' && typeof voice === 'string' && voice.includes('#narrv') ? key.lastIndexOf('-vs') : -1;
       const readRecord = (found, recordKey) => {
-        if (!found) return false;
+        if (!found || (requireFingerprint && (!expected || found.textHash !== expected))) return false;
         // Chunks written before fingerprinting existed carry no textHash. Treat
         // those as usable rather than wiping every user's cached narration on
         // upgrade; from here on every new chunk is verifiable.
@@ -815,6 +815,14 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
       resolve(null);
     }
   });
+}
+
+export async function getStoryAudioChunk(storyRef, title, chapter, paragraph, engine, voice, text, { pin = false } = {}) {
+  const cached = await getAudioChunk(storyRef, chapter, paragraph, engine, voice, text, { pin });
+  if (cached || !title || storyRef === title) return cached;
+  const legacy = await getAudioChunk(title, chapter, paragraph, engine, voice, text, { requireFingerprint: true });
+  if (legacy && pin) await saveAudioChunk(storyRef, chapter, paragraph, engine, voice, legacy, true, text);
+  return legacy;
 }
 
 export async function clearAudioCache(includePermanent = false, skipConfirm = false) {

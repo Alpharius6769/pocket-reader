@@ -135,3 +135,43 @@ test('superseding a play request cancels the exact worker job and releases its q
   assert.equal(await next, 'rendered');
   assert.equal(worker.activeTasks, 0);
 });
+
+test('a cold runway checks earlier and current slots again when the decoder changes', async () => {
+  const audio = await read('public/assets/js/audio_core.js');
+  const opening = audio.match(/export function prepareNarrationRunway\([\s\S]*?\r?\n\}\r?\nwindow\.prepareNarrationRunway/)?.[0]
+    ?.replace('export ', '').replace(/\r?\nwindow\.prepareNarrationRunway$/, '');
+  assert.ok(opening);
+  const run = new Function(`
+    const document = { hidden: false };
+    const ctx = { key: 'story', engine: 'pocket' };
+    const positions = [ { p: 0 }, { p: 1 } ];
+    let decoder = 'fp16';
+    let loads = 0;
+    let renders = 0;
+    let _runwayGen = 0;
+    let _runwayPromise = null;
+    let _runwayPromiseKey = null;
+    let _runwayController = null;
+    let _runway = null;
+    const checked = [];
+    const _runwayContext = () => ctx;
+    const _runwaySlots = () => positions;
+    const _prosodyCacheTagVariants = () => [decoder];
+    const _runwaySlotCached = async (_ctx, slot) => {
+      checked.push([slot.p, decoder]);
+      return decoder === 'int8' || slot.p === 0;
+    };
+    const resolveVoiceWithSentiment = () => 'paul';
+    const _ensurePocketBackendOptimizedForVoice = async () => {};
+    const _loadPocketEngine = async () => { loads++; decoder = 'int8'; };
+    const _publishRunway = (_ctx, fields) => (_runway = fields);
+    const window = { generateChunk: async () => { renders++; return null; } };
+    ${opening}
+    return async () => ({ state: await prepareNarrationRunway({target: 2}), checked, loads, renders });
+  `)();
+  const result = await run();
+  assert.equal(result.state.ready, 2);
+  assert.deepEqual(result.checked, [[0, 'fp16'], [1, 'fp16'], [0, 'int8'], [1, 'int8']]);
+  assert.equal(result.loads, 1);
+  assert.equal(result.renders, 0);
+});

@@ -20,7 +20,7 @@ test('cache status escapes story titles and audio keys use stable references', a
   const source = await read('public/assets/js/buffer_manager.js');
   assert.match(source, /function _escapeCacheStatus/);
   assert.match(source, /\$\{_escapeCacheStatus\(currentStory\)\}/);
-  assert.match(source, /getAudioChunk\(task\.storyRef \|\| task\.storyTitle/);
+  assert.match(source, /getStoryAudioChunk\(task\.storyRef \|\| task\.storyTitle/);
   assert.match(source, /saveAudioChunk\(task\.storyRef \|\| task\.storyTitle/);
 });
 

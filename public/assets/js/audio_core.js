@@ -1,4 +1,4 @@
-import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v81';
+import { getStoryAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v83';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -4517,7 +4517,7 @@ async function _ensurePlaybackLookahead({ cacheOnly = false } = {}) {
       const cleanVoice = resolveVoiceWithSentiment(engine, voice, text, { storyTitle: title, chapIdx: c, paraIdx: p });
       let cached = false;
       for (const tag of _prosodyCacheTagVariants(engine)) {
-        if (await getAudioChunk(storyRef, c, p, engine, cleanVoice + tag, text)) {
+        if (await getStoryAudioChunk(storyRef, title, c, p, engine, cleanVoice + tag, text)) {
           cached = true;
           break;
         }
@@ -4593,7 +4593,7 @@ async function _runwaySlotCached(ctx, slot) {
   const { text } = slot;
   const cleanVoice = resolveVoiceWithSentiment(ctx.engine, ctx.voice, text, { storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p });
   for (const tag of _prosodyCacheTagVariants(ctx.engine)) {
-    if (await getAudioChunk(ctx.storyRef, slot.c, slot.p, ctx.engine, cleanVoice + tag, text)) return true;
+    if (await getStoryAudioChunk(ctx.storyRef, ctx.title, slot.c, slot.p, ctx.engine, cleanVoice + tag, text)) return true;
   }
   return false;
 }
@@ -4652,17 +4652,30 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
     const slots = _runwaySlots(ctx, Math.max(1, target));
     const need = slots.length;
     let ready = 0;
+    let cacheRuntimeChecked = false;
     const stale = () => gen !== _runwayGen;
     _publishRunway(ctx, { ready, target: need, preparing: need > 0 });
     try {
-      for (const slot of slots) {
+      while (ready < need) {
         if (stale()) return _runway;
+        const slot = slots[ready];
+        const checkedTags = _prosodyCacheTagVariants(ctx.engine).join('|');
         const cached = await _runwaySlotCached(ctx, slot);
         if (stale()) return _runway;
         if (!cached) {
           const cleanVoice = resolveVoiceWithSentiment(ctx.engine, ctx.voice, slot.text, { storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p });
-          if (ctx.engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
-          if (stale()) return _runway;
+          if (ctx.engine === 'pocket') {
+            await _ensurePocketBackendOptimizedForVoice(cleanVoice);
+            if (stale()) return _runway;
+            await _loadPocketEngine();
+            if (stale()) return _runway;
+            if (!cacheRuntimeChecked && checkedTags !== _prosodyCacheTagVariants(ctx.engine).join('|')) {
+              cacheRuntimeChecked = true;
+              ready = 0;
+              _publishRunway(ctx, { ready, target: need, preparing: true });
+              continue;
+            }
+          }
           const blob = await window.generateChunk(slot.text, cleanVoice, {
             storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p, priority: true, signal: controller.signal,
           });
@@ -4749,11 +4762,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   const _wasStaged = audioBlob instanceof Blob;
   if (!audioBlob) {
     for (const tag of _prosodyCacheTagVariants(engine)) {
-      audioBlob = await getAudioChunk(storyRef, chapIdx, paraIdx, engine, cleanVoice + tag, text);
-      if (!audioBlob && storyRef !== title) {
-        audioBlob = await getAudioChunk(title, chapIdx, paraIdx, engine, cleanVoice + tag, text);
-        if (audioBlob) saveAudioChunk(storyRef, chapIdx, paraIdx, engine, cleanVoice + tag, audioBlob, false, text).catch(() => {});
-      }
+      audioBlob = await getStoryAudioChunk(storyRef, title, chapIdx, paraIdx, engine, cleanVoice + tag, text);
       if (audioBlob) break;
     }
   }
@@ -5197,8 +5206,7 @@ async function _preloadNextParagraphAudio() {
       if (_paragraphPreload.has(key)) continue;
       let found;
       for (const tag of tags) {
-        const blob = await getAudioChunk(storyRef, c, p, engine, cleanVoice + tag, text)
-          || (storyRef !== title ? await getAudioChunk(title, c, p, engine, cleanVoice + tag, text) : null);
+        const blob = await getStoryAudioChunk(storyRef, title, c, p, engine, cleanVoice + tag, text);
         if (generation !== _preloadGeneration || window.currentStory !== story
             || window.currentChapterIndex !== startChapter || window.currentParagraphIndex !== startParagraph) return;
         if (blob instanceof Blob && blob.size >= 100) {

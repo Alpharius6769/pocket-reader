@@ -45,10 +45,8 @@ test('preload and playback derive the cache key the same way', async () => {
     assert.match(block, /cleanVoice \+ tag/,
       `${name} must fold the prosody tag into the voice key`);
   }
-  // Both fall back to the bare title when the stable key finds nothing, so a
-  // story cached before it had a stable key still resolves.
   for (const [name, block] of [['preload', preload], ['playback', playback]]) {
-    assert.match(block, /storyRef !== title/, `${name} must try the legacy title key`);
+    assert.match(block, /getStoryAudioChunk\(storyRef, title,/, `${name} must share the legacy title lookup`);
   }
 });
 

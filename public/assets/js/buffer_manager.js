@@ -1,5 +1,5 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v81';
+import { saveAudioChunk, getStoryAudioChunk } from './storage_core.js?v=storage-v83';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
@@ -1465,7 +1465,7 @@ export const BufferManager = {
         ? window._prosodyCacheTagVariants(task.engine)
         : [window._prosodyCacheTag ? window._prosodyCacheTag(task.engine) : ''];
       for (const tag of tagVariants) {
-        existingBlob = await getAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, routedVoice + tag, task.text, { pin: this.mode === 'Permanent' });
+        existingBlob = await getStoryAudioChunk(task.storyRef || task.storyTitle, task.storyTitle, task.chapIdx, task.paraIdx, task.engine, routedVoice + tag, task.text, { pin: this.mode === 'Permanent' });
         if (existingBlob) break;
       }
       if (gen !== this._generation || !this.isActive) return;

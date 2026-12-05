@@ -7,7 +7,7 @@ const read = (name) => readFile(new URL(`../${name}`, import.meta.url), 'utf8');
 test('cached playback checks IndexedDB before initializing the narration backend', async () => {
   const source = await read('public/assets/js/audio_core.js');
   const play = source.match(/async function _playGeneratedAudio[\s\S]*?async function _playWebSpeech/)?.[0] || '';
-  const cacheLookup = play.indexOf('getAudioChunk(');
+  const cacheLookup = play.indexOf('getStoryAudioChunk(');
   const backendInit = play.indexOf('_ensurePocketBackendOptimizedForVoice(');
   assert.ok(cacheLookup >= 0 && backendInit > cacheLookup,
     'a cache hit must play without loading the TTS model first');

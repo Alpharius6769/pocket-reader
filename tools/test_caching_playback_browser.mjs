@@ -132,8 +132,8 @@ try {
       return new Blob([new Uint8Array(256)], { type: 'audio/wav' });
     };
 
-    const storageModule = await import('/assets/js/storage_core.js?v=storage-v81');
-    await import('/assets/js/buffer_manager.js?v=buffer-v182');
+    const storageModule = await import('/assets/js/storage_core.js?v=storage-v83');
+    await import('/assets/js/buffer_manager.js?v=buffer-v184');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{
@@ -254,6 +254,23 @@ try {
       wrongText: Boolean(wrongText),
     };
 
+    const title = 'Legacy title fixture';
+    const stable = 'ao3:legacy-title-fixture';
+    const oldText = 'The station lights came on just before dusk.';
+    await storageModule.saveAudioChunk(title, 0, 0, 'pocket', canonicalVoice, makeAudio(), false, oldText);
+    await storageModule.saveAudioChunk(title, 0, 1, 'pocket', canonicalVoice, makeAudio(), false);
+    const conflictingTitle = await storageModule.getStoryAudioChunk('ao3:unrelated', title, 0, 0, 'pocket', canonicalVoice, 'Different text.');
+    const unverifiable = await storageModule.getStoryAudioChunk(stable, title, 0, 1, 'pocket', canonicalVoice, oldText);
+    const recoveredTitle = await storageModule.getStoryAudioChunk(stable, title, 0, 0, 'pocket', canonicalVoice, oldText, { pin: true });
+    await storageModule.clearAudioCache(false, true);
+    const stablePinned = await storageModule.getAudioChunk(stable, 0, 0, 'pocket', canonicalVoice, oldText);
+    const legacyTitle = {
+      conflictingTitle: Boolean(conflictingTitle),
+      unverifiable: Boolean(unverifiable),
+      recovered: recoveredTitle?.size === 256,
+      stablePinned: stablePinned?.size === 256,
+    };
+
     const storyD = makeStory('browser-cache-partial', 2);
     window.currentStory = storyD;
     const attempts = [];
@@ -285,6 +302,7 @@ try {
       partial,
       repairedSave,
       legacyCache,
+      legacyTitle,
       repairedNarration: {
         text: repairedText,
         clean: repairedText.includes('The first real sentence.')
@@ -321,6 +339,10 @@ try {
     && result.legacyCache.pinned
     && !result.legacyCache.wrongDecoder
     && !result.legacyCache.wrongText
+    && !result.legacyTitle.conflictingTitle
+    && !result.legacyTitle.unverifiable
+    && result.legacyTitle.recovered
+    && result.legacyTitle.stablePinned
     && result.repairedNarration.clean
     && pageErrors.length === 0;
 
