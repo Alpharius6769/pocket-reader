@@ -3,7 +3,7 @@
 // POCKET READER SERVICE WORKER (ES5 COMPATIBLE)
 // ==========================================
 
-var CACHE_NAME = 'pocket-reader-core-v431';
+var CACHE_NAME = 'pocket-reader-core-v432';
 var FORCE_REFRESH_REVISION = 431;
 
 // Production is served from a SUBPATH (alpharius6769.github.io/pocket-reader/),
@@ -134,7 +134,7 @@ var OPTIONAL_ASSETS = [
 // offline shell is a far worse outcome than re-fetching these on first play.
 var DEFERRED_ASSETS = [
     'assets/js/buffer_manager.js?v=buffer-v184',
-    'assets/js/audio_core.js?v=audio-v325',
+    'assets/js/audio_core.js?v=audio-v327',
     'assets/js/pocket_worker.js?v=pocket-worker-v161',
     'assets/js/pocket_pcm_worklet.js?v=pcm-v2'
 ];
@@ -160,7 +160,7 @@ var CORE_ASSETS = [
     'assets/js/hmofa_catalog_core.js?v=hmofa-core-v4',
     'assets/js/hmofa_community.js?v=hmofa-community-v4',
     'assets/js/hmofa_preferences.js?v=hmofa-prefs-v6',
-    'assets/js/narration_runtime_loader.js?v=narration-loader-v196',
+    'assets/js/narration_runtime_loader.js?v=narration-loader-v197',
     'assets/js/storage_core.js?v=storage-v83',
     // Imported, unversioned, by library_manager.js.
     'assets/js/motion_lite.js'

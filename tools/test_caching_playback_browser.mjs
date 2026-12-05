@@ -2,6 +2,7 @@
 // It verifies lazy model startup, cache-hit replay, the 20-paragraph runway,
 // and cancellation isolation without downloading the production TTS models.
 
+import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, extname, sep as pathSeparator } from 'node:path';
@@ -313,6 +314,87 @@ try {
     };
   });
 
+  const handoff = {};
+  for (const mode of ['join', 'retry', 'pause', 'seek', 'settings-changed']) {
+    const mobile = await browser.newPage({ hasTouch: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
+    });
+    mobile.on('pageerror', (error) => pageErrors.push(error.stack || String(error)));
+    await mobile.goto(origin);
+    handoff[mode] = await mobile.evaluate(async (mode) => {
+      window._resolveActiveEngine = () => 'pocket';
+      window.POCKET_VOICES = ['eve'];
+      window.POCKET_DEFAULT_VOICE = 'eve';
+      const core = await import('/assets/js/audio_core.js?v=audio-v327');
+      const storage = await import('/assets/js/storage_core.js?v=storage-v83');
+      const sources = new WeakMap();
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        get() { return sources.get(this) || ''; },
+        set(value) { sources.set(this, value); },
+      });
+      HTMLMediaElement.prototype.load = () => {};
+      HTMLMediaElement.prototype.play = async () => {};
+      const waitFor = (promise, phase) => Promise.race([promise, new Promise((_, reject) => {
+        AbortSignal.timeout(5000).addEventListener('abort', () => reject(new Error(`${mode} did not finish ${phase}`)));
+      })]);
+      window.userProfile = { settings: { voiceEngine: 'pocket', pocketVoice: 'eve' }, library: [] };
+      const text = 'The passengers were waiting for the morning train.';
+      const story = { storyKey: mode, title: 'Departure', chapters: [{ title: 'The platform', paragraphs: ['The bell rang.', text] }] };
+      Object.assign(window, { currentStory: story, currentChapterIndex: 0, currentParagraphIndex: 0, isPlaying: true });
+      const started = Promise.withResolvers();
+      const waiting = Promise.withResolvers();
+      const seeked = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const calls = [];
+      const terminal = [];
+      let cacheVoice;
+      window.Diagnostics = { log(_level, message, fields) {
+        if (message === 'Narration waiting for paragraph audio') waiting.resolve(fields.cacheOutcome);
+        if (fields?.failureReason || message === 'Narration paragraph playback started') {
+          terminal.push(fields);
+          if (message === 'Narration paragraph playback started' && fields.paraIdx === 0) seeked.resolve();
+        }
+      } };
+      window.generateChunk = async (_text, voice, request) => {
+        const tag = window._prosodyCacheTagVariants('pocket')[0];
+        calls.push([request.chapIdx, request.paraIdx, request.renderSource]);
+        if (!request.priority) {
+          started.resolve();
+          await release.promise;
+          if (mode === 'retry') throw new Error('TTS worker timeout');
+        }
+        const blob = new Blob([new Uint8Array(256)], { type: 'audio/wav' });
+        blob.pocketCacheVoice = voice + tag;
+        if (mode === 'join') cacheVoice = blob.pocketCacheVoice;
+        return blob;
+      };
+      const prefetch = window._ensurePlaybackLookahead();
+      await waitFor(started.promise, 'starting the lookahead');
+      window.currentParagraphIndex = 1;
+      if (mode === 'settings-changed') window.userProfile.settings.pocketVoiceSeed = 'changed';
+      const playback = core.playCurrentParagraph();
+      const outcome = await waitFor(waiting.promise, 'reaching the playback handoff');
+      if (mode === 'pause') core.pausePlayback();
+      if (mode === 'seek') {
+        core.seekToParagraph(0, 0);
+        await waitFor(seeked.promise, 'starting the seek destination');
+      }
+      if (mode === 'pause' || mode === 'seek' || mode === 'settings-changed') await waitFor(playback, 'waiting for playback');
+      release.resolve();
+      await waitFor(Promise.all([prefetch, playback]), 'settling both requests');
+      const cached = cacheVoice ? Boolean(await storage.getStoryAudioChunk(mode, story.title, 0, 1, 'pocket', cacheVoice, text)) : null;
+      core.pausePlayback();
+      window._releaseCurrentNarrationAudio();
+      return { outcome, calls, cached, terminal: terminal.map((item) => item.failureReason || item.cacheOutcome) };
+    }, mode);
+    await mobile.close();
+  }
+  assert.deepEqual(handoff.join, { outcome: 'in-flight', calls: [[0, 1, 'lookahead']], cached: true, terminal: ['in-flight'] });
+  assert.deepEqual(handoff.retry, { outcome: 'in-flight', calls: [[0, 1, 'lookahead'], [0, 1, 'playback']], cached: null, terminal: ['render-timeout', 'miss'] });
+  assert.deepEqual(handoff.pause, { outcome: 'in-flight', calls: [[0, 1, 'lookahead']], cached: null, terminal: [] });
+  assert.deepEqual(handoff.seek, { outcome: 'in-flight', calls: [[0, 1, 'lookahead'], [0, 0, 'playback']], cached: null, terminal: ['miss'] });
+  assert.deepEqual(handoff['settings-changed'], { outcome: 'miss', calls: [[0, 1, 'lookahead'], [0, 1, 'playback']], cached: null, terminal: ['miss'] });
+
   const passed = result.cold.ensureCalls === 1
     && result.cold.ready === 22
     && result.cold.playbackReady
@@ -346,7 +428,7 @@ try {
     && result.repairedNarration.clean
     && pageErrors.length === 0;
 
-  process.stdout.write(`${JSON.stringify({ passed, ...result, pageErrors }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ passed, ...result, handoff, pageErrors }, null, 2)}\n`);
   if (!passed) process.exitCode = 1;
 } finally {
   if (browser) await browser.close();

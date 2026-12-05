@@ -27,6 +27,12 @@ const safeNames: Record<string, readonly string[]> = {
   precision: ['fp16', 'fp32', 'int8', 'q8'],
   mimiPrecision: ['fp16', 'int8'],
   mode: ['Normal', 'Permanent'],
+  renderSource: ['lookahead', 'playback', 'startup', 'offline-save'],
+  cacheOutcome: ['staged', 'hit', 'in-flight', 'miss'],
+  failureReason: [
+    'render-error', 'render-timeout', 'render-preempted', 'render-empty', 'quality-rejected',
+    'engine-unavailable', 'cache-write-failed', 'media-error', 'play-refused',
+  ],
 };
 
 function object(value: unknown): Snapshot {
@@ -81,6 +87,7 @@ export function watchSupportEvents(bridge: CoreBridge) {
   let dirty = false;
   let lastCache = '';
   let lastRunway = '';
+  let lastBuffer = '';
   let lastEngine = '';
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -102,6 +109,7 @@ export function watchSupportEvents(bridge: CoreBridge) {
   function updatePreference() {
     enabled = supportRecordingEnabled();
     recent = enabled ? events() : [];
+    lastBuffer = '';
     if (enabled) record('recording-enabled');
   }
 
@@ -117,6 +125,16 @@ export function watchSupportEvents(bridge: CoreBridge) {
     if (key === lastRunway) return;
     lastRunway = key;
     record('runway', { ready: r.ready, target: r.target, preparing: r.preparing, ok: r.ok, error: Boolean(r.error) });
+  });
+  bridge.on('buffer', (e) => {
+    if (!enabled) return;
+    const { position, storyKey } = bridge.getPlayback();
+    if (storyKey !== e.storyKey) return;
+    const { chapter, paragraph } = position;
+    const key = JSON.stringify([storyKey, chapter, paragraph, e.ready, e.target]);
+    if (key === lastBuffer) return;
+    lastBuffer = key;
+    record('buffer-ahead', { chapIdx: chapter, paraIdx: paragraph, ready: e.ready, target: e.target });
   });
   bridge.on('caching-progress', (e) => {
     const step = e.total ? Math.floor(e.done * 10 / e.total) * 10 : 0;
@@ -148,6 +166,7 @@ export function watchSupportEvents(bridge: CoreBridge) {
   window.addEventListener('pr:support-recording-clear', () => {
     dirty = false;
     recent = [];
+    lastBuffer = '';
     flush();
     clearSupportRecording();
   });
@@ -239,6 +258,7 @@ export async function createSupportReport(bridge: CoreBridge, includeMessages = 
     _pocketLoadTelemetry?: unknown;
     getPocketTtsRuntimeConfig?: () => unknown;
     getNarrationEngineDecision?: () => { engine: string; automatic: boolean };
+    getNarrationAhead?: () => { paragraphs: number; target: number };
   };
   const nav = navigator as Navigator & {
     deviceMemory?: number;
@@ -247,6 +267,7 @@ export async function createSupportReport(bridge: CoreBridge, includeMessages = 
   };
   const position = bridge.getPlayback();
   const story = bridge.getCurrentStory();
+  const ahead = story ? go.getNarrationAhead?.() : undefined;
   const engine = detail.engine;
   const [storage, settings, library] = await Promise.all([
     snapshotStorage(),
@@ -303,6 +324,7 @@ export async function createSupportReport(bridge: CoreBridge, includeMessages = 
       runtime: pickMetrics(go.getPocketTtsRuntimeConfig?.()),
       playback: position.state,
       position: story ? position.position : null,
+      bufferAhead: ahead ? { ready: ahead.paragraphs, target: ahead.target } : undefined,
       storySource: story?.source,
       chapterCount: story?.chapters.length,
       sleepTimer: position.sleep.kind,

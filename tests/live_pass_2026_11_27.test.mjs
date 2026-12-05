@@ -23,7 +23,7 @@ test('a streamed paragraph that is rejected is rendered whole, not left in silen
   // "playing" on screen until Play was toggled twice.
   const audio = await read('public/assets/js/audio_core.js');
   const play = slice(audio, 'async function _playGeneratedAudio(', 'async function _playWebSpeech(');
-  const rejected = slice(play, '} else {\n          // The streamed render was rejected', 'finally {');
+  const rejected = slice(play, '// The streamed render was rejected', 'finally {');
   assert.match(rejected, /stream\.stop\(\);/);
   assert.match(rejected, /if \(_activePocketStream === stream\) _activePocketStream = null;/);
   assert.match(rejected, /streamedPlayback = false;/);

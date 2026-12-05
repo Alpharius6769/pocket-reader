@@ -3792,6 +3792,11 @@ function _isNarrationYield(err) {
   return err?.message === NARRATION_YIELD_MESSAGE;
 }
 
+function _narrationFailureReason(error) {
+  if (_isNarrationYield(error)) return 'render-preempted';
+  return /timeout/i.test(error?.message || '') ? 'render-timeout' : 'render-error';
+}
+
 function _logPocketQuality(level, message, attempt, extra = {}) {
   if (!window.Diagnostics) return;
   const quality = attempt?.quality || {};
@@ -3861,6 +3866,7 @@ async function _maybeRecyclePocketEngine() {
 // Live generator with one quality-guard retry around Pocket output.
 window.generateChunk = async function(text, voice, ctx = null) {
   const { signal, cache = false, cacheAttempt = 0 } = ctx || {};
+  const render = { chapIdx: ctx?.chapIdx, paraIdx: ctx?.paraIdx, renderSource: ctx?.renderSource || (cache ? 'offline-save' : undefined) };
   if (!text || text.trim() === '' || signal?.aborted) return null;
   window._lastPocketQualityFailure = null;
   _cancelWorkerIdleRelease();
@@ -3871,6 +3877,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
   if (signal?.aborted) return null;
   if (!ready || ttsWorkers.length === 0) {
     console.warn('Neural engine unavailable - skipping generation.');
+    window.Diagnostics?.log('WARN', 'Narration engine unavailable for render', { engine, ...render, failureReason: 'engine-unavailable' });
     return null;
   }
 
@@ -3961,6 +3968,8 @@ window.generateChunk = async function(text, voice, ctx = null) {
       } else {
         const best = _leastBadPocketAttempt(attempts);
         _logPocketQuality('ERROR', `Pocket synth quality guard rejected every attempt; keeping the least-bad render`, best, {
+          ...render,
+          failureReason: best.error ? _narrationFailureReason(best.error) : 'quality-rejected',
           retryUsed: true,
           attempts: attempts.length,
           firstReason: first.quality.reasons.join(', '),
@@ -3980,7 +3989,9 @@ window.generateChunk = async function(text, voice, ctx = null) {
       }
     } else if (first.quality.fatal) {
       const reason = 'shared engine is serving another synthesis';
-      _logPocketQuality('ERROR', `Pocket synth quality guard rejected paragraph (${reason})`, first, { retryUsed: false });
+      _logPocketQuality('ERROR', `Pocket synth quality guard rejected paragraph (${reason})`, first, {
+        ...render, failureReason: first.error ? _narrationFailureReason(first.error) : 'quality-rejected', retryUsed: false,
+      });
       if (_isProsodyArtifact(first)) _recordProsodyOutcome(false);
       window._lastPocketQualityFailure = {
         text,
@@ -3997,6 +4008,8 @@ window.generateChunk = async function(text, voice, ctx = null) {
     const _ms = Math.round(performance.now() - _t0);
     const synthTelemetry = {
       ms: _ms,
+      elapsedMs: _ms,
+      ...render,
       chars: (text || '').length,
       voice: accepted.route.voiceId,
       emotion: accepted.route.emotion,
@@ -4043,6 +4056,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
     if (signal?.aborted) return null;
     if (_isNarrationYield(e)) throw e;
     console.error('Pocket worker inference failed:', e);
+    window.Diagnostics?.log('WARN', 'Narration inference failed', { engine, ...render, failureReason: _narrationFailureReason(e) });
     if (canResetSharedEngine()) {
       try { await _resetPocketEngineForBackend(); } catch (_) {}
     }
@@ -4058,6 +4072,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
 
 window.generateChunkStream = async function(text, voice, onSegment, ctx = null) {
   const signal = ctx?.signal;
+  const render = { chapIdx: ctx?.chapIdx, paraIdx: ctx?.paraIdx, renderSource: ctx?.renderSource };
   if (!text || text.trim() === '' || typeof onSegment !== 'function' || signal?.aborted) return null;
   _cancelWorkerIdleRelease();
   const engine = _resolveActiveEngine();
@@ -4073,11 +4088,14 @@ window.generateChunkStream = async function(text, voice, onSegment, ctx = null) 
     const route = _resolvePocketRoute(engine, voice, text, ctx);
     const attempt = await _generatePocketAttempt(null, text, route, 0, { ...ctx, onSegment });
     if (attempt.quality.fatal || !attempt.result?.audio?.length) {
-      _logPocketQuality('ERROR', 'Pocket streamed synthesis failed quality validation', attempt, { streamed: true });
+      _logPocketQuality('ERROR', 'Pocket streamed synthesis failed quality validation', attempt, {
+        ...render, failureReason: attempt.error ? _narrationFailureReason(attempt.error) : 'quality-rejected', streamed: true,
+      });
       return null;
     }
     const streamTelemetry = {
       ms: Math.round(performance.now() - startedAt),
+      ...render,
       voice: route.voiceId,
       emotion: route.emotion,
       streamed: true,
@@ -4097,6 +4115,7 @@ window.generateChunkStream = async function(text, voice, onSegment, ctx = null) 
   } catch (error) {
     if (signal?.aborted) return null;
     console.error('Pocket streamed inference failed:', error);
+    window.Diagnostics?.log('WARN', 'Narration stream inference failed', { engine, ...render, failureReason: _narrationFailureReason(error) });
     return null;
   } finally {
     window._pocketActiveSynthesis = Math.max(0, (window._pocketActiveSynthesis || 1) - 1);
@@ -4425,6 +4444,7 @@ function _publishNarrationAhead(key, paragraphs, words, target) {
 }
 let _lookaheadRunning = false;
 let _lookaheadSatisfiedFor = null;
+let _pendingLookaheadRender = null;
 let _lastAudioClockPumpAt = 0;
 
 export function _onAudioClockPump() {
@@ -4490,6 +4510,27 @@ function _lookaheadShouldYield() {
   return !window.isPlaying || window._pocketLiveSynthActive === true || window._playPriority === true;
 }
 
+function _lookaheadRenderKey(storyRef, chapter, paragraph, engine, voice, text) {
+  return JSON.stringify([storyRef, chapter, paragraph, engine, voice, text, _prosodyCacheTag(engine)]);
+}
+
+async function _reuseLookaheadRender(pending, signal, engine, voice) {
+  if (signal.aborted) return null;
+  let onAbort;
+  const aborted = new Promise((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const blob = await Promise.race([pending.result, aborted]);
+    if (!(blob instanceof Blob) || blob.size < 100 || blob.pocketBestEffort) return null;
+    const cacheVoice = blob.pocketCacheVoice || pending.cacheVoice;
+    return _prosodyCacheTagVariants(engine).some((tag) => voice + tag === cacheVoice) ? blob : null;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 async function _ensurePlaybackLookahead({ cacheOnly = false } = {}) {
   if (_lookaheadRunning) return;
   const ctx = _runwayContext();
@@ -4530,10 +4571,29 @@ async function _ensurePlaybackLookahead({ cacheOnly = false } = {}) {
         if (scanOnly) break;
         if (_lookaheadShouldYield()) return;
         _publishNarrationAhead(key, aheadParagraphs, aheadWords, budget.paragraphs);
-        const blob = await window.generateChunk(text, cleanVoice, { storyTitle: title, chapIdx: c, paraIdx: p });
-        if (!(blob instanceof Blob) || blob.pocketBestEffort || blob.size < 100) return;
-        const cacheVoice = blob.pocketCacheVoice || cleanVoice + _prosodyCacheTag(engine);
-        await saveAudioChunk(storyRef, c, p, engine, cacheVoice, blob, false, text);
+        const render = { chapIdx: c, paraIdx: p, renderSource: 'lookahead' };
+        const pending = {
+          key: _lookaheadRenderKey(storyRef, c, p, engine, cleanVoice, text),
+          cacheVoice: cleanVoice + playbackTag,
+          result: Promise.resolve().then(() => window.generateChunk(text, cleanVoice, { storyTitle: title, ...render }))
+            .catch((error) => {
+              window.Diagnostics?.log('WARN', 'Narration lookahead render failed', { engine, ...render, failureReason: _narrationFailureReason(error) });
+              return null;
+            }),
+        };
+        _pendingLookaheadRender = pending;
+        let cacheVoice;
+        try {
+          const blob = await pending.result;
+          if (!(blob instanceof Blob) || blob.pocketBestEffort || blob.size < 100) return;
+          cacheVoice = blob.pocketCacheVoice || pending.cacheVoice;
+          await saveAudioChunk(storyRef, c, p, engine, cacheVoice, blob, false, text);
+        } catch {
+          window.Diagnostics?.log('WARN', 'Narration lookahead cache write failed', { engine, ...render, failureReason: 'cache-write-failed' });
+          return;
+        } finally {
+          _pendingLookaheadRender = null;
+        }
         if (!stillHere() || !_prosodyCacheTagVariants(engine).some((tag) => cleanVoice + tag === cacheVoice)) return;
         _lockNote('rendered');
         _preloadNextParagraphAudio();
@@ -4680,7 +4740,7 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
             }
           }
           const blob = await window.generateChunk(slot.text, cleanVoice, {
-            storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p, priority: true, signal: controller.signal,
+            storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p, renderSource: 'startup', priority: true, signal: controller.signal,
           });
           if (stale()) return _runway;
           if (!(blob instanceof Blob) || blob.size < 100 || blob.pocketBestEffort) {
@@ -4743,7 +4803,8 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   const controller = new AbortController();
   _livePlaybackRequest = controller;
   const { signal } = controller;
-  const request = { storyTitle: title, chapIdx, paraIdx, signal, priority: true, urgent: true };
+  const render = { chapIdx, paraIdx, renderSource: 'playback' };
+  const request = { storyTitle: title, ...render, signal, priority: true, urgent: true };
   const engine = _resolveActiveEngine();
   const storyRef = window.currentStory?.storyKey || window.getStoryStableKey?.(window.currentStory) || title;
   // Pass the chunk position so the deterministic chapter emotion plan is used;
@@ -4756,13 +4817,13 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   const cacheVoice = cleanVoice + (typeof _prosodyCacheTag === 'function' ? _prosodyCacheTag(engine) : '');
 
   const _playT0 = performance.now();
-  let _cacheHit = true;
 
   // A paragraph handed over by the preloader needs no storage round-trip, which
   // is the whole point: with the screen locked, the `ended` window is too short
   // to reliably complete an IndexedDB read before play() must be called.
   let audioBlob = _takePreloadedParagraph(storyRef, chapIdx, paraIdx, cleanVoice);
   const _wasStaged = audioBlob instanceof Blob;
+  const lookaheadAtLookup = audioBlob ? null : _pendingLookaheadRender;
   if (!audioBlob) {
     for (const tag of _prosodyCacheTagVariants(engine)) {
       audioBlob = await getStoryAudioChunk(storyRef, title, chapIdx, paraIdx, engine, cleanVoice + tag, text);
@@ -4771,70 +4832,93 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   }
   if (signal.aborted) return;
   if (!(audioBlob instanceof Blob) || audioBlob.size < 100) audioBlob = null;
+  let cacheOutcome = _wasStaged ? 'staged' : audioBlob ? 'hit' : 'miss';
+  const logPlaybackStart = () => {
+    const elapsedMs = Math.round(performance.now() - _playT0);
+    window.Diagnostics?.log(elapsedMs > 3000 ? 'WARN' : 'INFO', 'Narration paragraph playback started', {
+      engine, ...render, cacheOutcome, elapsedMs,
+    });
+  };
   let streamedPlayback = false;
 
   if (!audioBlob) {
     if (document.hidden && !window.isPlaying) return;
-    _cacheHit = false;
     window._playPriority = true;
     window._pocketLiveSynthActive = true;
 
     // Show that it's generating audio, not frozen
     if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(true, '🧠 Synthesizing...');
 
-    let stream = null;
     try {
-      if (engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
-      if (signal.aborted) return;
-      if (engine === 'pocket' && !_preferDirectMobileMediaPlayback()) {
-        try {
-          stream = await _createPocketPcmStream(() => {
-            if (window.isPlaying && !signal.aborted) _handleParagraphEnd();
-          }, signal);
-        } catch (streamError) {
-          if (signal.aborted) return;
-          window.Diagnostics?.log('WARN', 'Pocket streaming unavailable; using full-paragraph playback', { error: streamError?.message || String(streamError) });
-        }
+      const key = _lookaheadRenderKey(storyRef, chapIdx, paraIdx, engine, cleanVoice, text);
+      const pending = [lookaheadAtLookup, _pendingLookaheadRender].find((job) => job?.key === key);
+      window.Diagnostics?.log('INFO', 'Narration waiting for paragraph audio', {
+        engine, ...render, cacheOutcome: pending ? 'in-flight' : 'miss',
+      });
+      if (pending) {
+        audioBlob = await _reuseLookaheadRender(pending, signal, engine, cleanVoice);
+        if (signal.aborted) return;
+        if (audioBlob) cacheOutcome = 'in-flight';
       }
-      if (signal.aborted) {
-        stream?.stop();
-        if (_activePocketStream === stream) _activePocketStream = null;
-        return;
-      }
-      audioBlob = stream
-        ? await window.generateChunkStream(text, cleanVoice, (segment) => {
+      if (!audioBlob) {
+        let stream = null;
+        if (engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
+        if (signal.aborted) return;
+        if (engine === 'pocket' && !_preferDirectMobileMediaPlayback()) {
+          try {
+            stream = await _createPocketPcmStream(() => {
+              if (window.isPlaying && !signal.aborted) _handleParagraphEnd();
+            }, signal);
+          } catch (streamError) {
             if (signal.aborted) return;
-            const playbackStarted = stream.enqueue(segment);
-            if (!streamedPlayback && playbackStarted) {
-              streamedPlayback = true;
-              if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
-              window.Diagnostics?.log('INFO', 'Pocket first streamed audio available', { firstSegmentMs: segment.firstSegmentMs });
-            }
-          }, request)
-        : await window.generateChunk(text, cleanVoice, request);
-      if (signal.aborted) return;
-      if (stream) {
-        if (audioBlob && stream.segments > 0) {
-          stream.end();
-          streamedPlayback = true;
-          if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
-        } else {
-          // The streamed render was rejected (quality guard) or failed after
-          // audio had already begun. Stopping the stream used to be the end of
-          // it: `streamedPlayback` stayed true, so nothing was played, nothing
-          // ended, and the player sat on this paragraph showing "playing" in
-          // silence until Play was toggled twice. Stop it, forget it, and fall
-          // through to a whole-paragraph render, which has the retry chain the
-          // streamed path lacks.
-          stream.stop();
+            window.Diagnostics?.log('WARN', 'Pocket streaming unavailable; using full-paragraph playback', { error: streamError?.message || String(streamError) });
+          }
+        }
+        if (signal.aborted) {
+          stream?.stop();
           if (_activePocketStream === stream) _activePocketStream = null;
-          streamedPlayback = false;
-          if (!audioBlob && window.isPlaying) {
-            window.Diagnostics?.log('WARN', 'Streamed paragraph was rejected; rendering it whole instead', { chapIdx, paraIdx });
-            audioBlob = await window.generateChunk(text, cleanVoice, request);
+          return;
+        }
+        audioBlob = stream
+          ? await window.generateChunkStream(text, cleanVoice, (segment) => {
+              if (signal.aborted) return;
+              const playbackStarted = stream.enqueue(segment);
+              if (!streamedPlayback && playbackStarted) {
+                streamedPlayback = true;
+                if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
+                logPlaybackStart();
+              }
+            }, request)
+          : await window.generateChunk(text, cleanVoice, request);
+        if (signal.aborted) return;
+        if (stream) {
+          if (audioBlob && stream.segments > 0) {
+            if (!streamedPlayback) logPlaybackStart();
+            stream.end();
+            streamedPlayback = true;
+            if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
+          } else {
+            // The streamed render was rejected (quality guard) or failed after
+            // audio had already begun. Stopping the stream used to be the end of
+            // it: `streamedPlayback` stayed true, so nothing was played, nothing
+            // ended, and the player sat on this paragraph showing "playing" in
+            // silence until Play was toggled twice. Stop it, forget it, and fall
+            // through to a whole-paragraph render, which has the retry chain the
+            // streamed path lacks.
+            stream.stop();
+            if (_activePocketStream === stream) _activePocketStream = null;
+            streamedPlayback = false;
+            if (!audioBlob && window.isPlaying) {
+              window.Diagnostics?.log('WARN', 'Streamed paragraph did not finish; rendering it whole', { engine, ...render, cacheOutcome });
+              audioBlob = await window.generateChunk(text, cleanVoice, request);
+            }
           }
         }
       }
+    } catch (error) {
+      if (signal.aborted) return;
+      window.Diagnostics?.log('WARN', 'Narration playback render failed', { engine, ...render, cacheOutcome, failureReason: _narrationFailureReason(error) });
+      throw error;
     } finally {
       if (_livePlaybackRequest === controller) {
         window._playPriority = false;
@@ -4850,14 +4934,15 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
       return;
     }
 
-    if (audioBlob) {
+    if (audioBlob && cacheOutcome === 'miss') {
       const writeStartedAt = performance.now();
       saveAudioChunk(storyRef, chapIdx, paraIdx, engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, false, text)
         .then(() => window.Diagnostics?.log('INFO', 'Pocket playback cache write', {
           indexedDbWriteMs: Math.round(performance.now() - writeStartedAt),
           bytes: audioBlob.size,
+          engine, ...render,
         }))
-        .catch(console.error);
+        .catch(() => window.Diagnostics?.log('WARN', 'Narration playback cache write failed', { engine, ...render, failureReason: 'cache-write-failed' }));
     }
     if (streamedPlayback) {
       _lockNote('played');
@@ -4870,6 +4955,10 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   }
 
   if (!audioBlob || !(audioBlob instanceof Blob) || audioBlob.size < 100) {
+    window.Diagnostics?.log('WARN', 'Narration playback had no usable audio', {
+      engine, ...render, cacheOutcome,
+      failureReason: window._pocketNeuralEngineUnavailable === true ? 'engine-unavailable' : 'render-empty',
+    });
     // The engine failed to LOAD rather than failing to render this paragraph:
     // _fallbackToWebSpeech has already announced the device voice, so actually
     // use it. Stopping here was the difference between narration that continues
@@ -4921,6 +5010,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   window.currentAudio.onended = () => {
     if (window.currentAudio && window.currentAudio.error) {
       console.warn('Audio element ended with error:', window.currentAudio.error);
+      window.Diagnostics?.log('WARN', 'Narration media ended with an error', { engine, ...render, cacheOutcome, failureReason: 'media-error' });
       URL.revokeObjectURL(audioUrl);
       pausePlayback();
       return;
@@ -4931,6 +5021,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
 
   window.currentAudio.onerror = (e) => {
     console.error('Audio playback error:', e);
+    window.Diagnostics?.log('WARN', 'Narration media playback failed', { engine, ...render, cacheOutcome, failureReason: 'media-error' });
     URL.revokeObjectURL(audioUrl);
     pausePlayback();
     ui.companion('virtue_annoyed_bubble');
@@ -4951,7 +5042,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     await window.currentAudio.play();
     if (signal.aborted) return;
     _lockNote('played');
-    _lockNote(_wasStaged ? 'staged' : _cacheHit ? 'fromStorage' : 'synthesized');
+    _lockNote(_wasStaged ? 'staged' : cacheOutcome === 'hit' ? 'fromStorage' : 'synthesized');
     // Resolve the next paragraph now, while this one is playing and the tab
     // still has normal execution. At the boundary it is handed over
     // synchronously, so a locked screen never has to complete a storage read
@@ -4959,12 +5050,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     _preloadNextParagraphAudio();
     // Play-start latency telemetry — flags the "stuck play button" class of
     // issues (cache miss forcing an on-the-fly synth) in diagnostic files.
-    if (window.Diagnostics) {
-      const _ms = Math.round(performance.now() - _playT0);
-      window.Diagnostics.log(_ms > 3000 ? 'WARN' : 'INFO',
-                             `Play start ${_ms}ms (${_cacheHit ? 'cache hit' : 'synthesized'})`,
-                             { ms: _ms, cacheHit: _cacheHit });
-    }
+    logPlaybackStart();
     // This paragraph is now playing on the audio element and the worker is
     // idle — synthesize the next few ahead so a screen lock can't strand us on
     // an uncached paragraph. Fire-and-forget; it yields at once if not safe.
@@ -4972,6 +5058,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
   } catch (playError) {
     if (signal.aborted) return;
     console.warn('Autoplay blocked:', playError);
+    window.Diagnostics?.log('WARN', 'Narration media play was refused', { engine, ...render, cacheOutcome, failureReason: 'play-refused' });
     _lockNote('playRefused');
     pausePlayback();
     ui.say('Tap Play to begin - your browser needs a user gesture first.', 5000);

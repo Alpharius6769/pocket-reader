@@ -214,9 +214,11 @@ test('a neutral fallback file does not lock emotion when the position is known',
   const routes = audio.match(/const route = _resolvePocketRoute\(engine, voice, text, ctx\);/g) || [];
   assert.equal(routes.length, 2, 'both generators route with the position');
   // Every caller passes the position it already built for the plan lookup.
-  assert.match(audio, /await window\.generateChunk\(text, cleanVoice, \{ storyTitle: title, chapIdx: c, paraIdx: p \}\);/);
+  assert.match(audio, /const render = \{ chapIdx: c, paraIdx: p, renderSource: 'lookahead' \};/);
+  assert.match(audio, /window\.generateChunk\(text, cleanVoice, \{ storyTitle: title, \.\.\.render \}\)/);
   assert.match(audio, /await window\.generateChunk\(text, cleanVoice, request\);/);
-  assert.match(audio, /const request = \{ storyTitle: title, chapIdx, paraIdx, signal,/);
+  assert.match(audio, /const render = \{ chapIdx, paraIdx, renderSource: 'playback' \};/);
+  assert.match(audio, /const request = \{ storyTitle: title, \.\.\.render, signal,/);
   const buffer = await read('public/assets/js/buffer_manager.js');
   assert.match(buffer, /await window\.generateChunk\(task\.text, routedVoice, \{\s*storyTitle: task\.storyTitle, chapIdx: task\.chapIdx, paraIdx: task\.paraIdx,/);
 });
