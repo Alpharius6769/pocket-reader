@@ -330,10 +330,13 @@ export class RealBridge implements CoreBridge {
       const story = w.currentStory;
       if (!story) return;
       const storyKey = keyOf(story);
-      const state: CacheState = d.total > 0 && d.cached >= d.total ? 'complete' : d.active ? 'caching' : d.cached > 0 ? 'partial' : 'none';
-      this.emit('caching-progress', { storyKey, state, done: Number(d.cached) || 0, total: Number(d.total) || 0 });
-      const target = Number(w.getPocketPlaybackReadyCount?.(d.total)) || 0;
-      const ready = Number(w.BufferManager?.getReadyCount?.()) || Number(d.cached) || 0;
+      const total = Number(d.total) || 0;
+      const done = Math.max(0, (Number(d.cached) || 0) - (Number(d.skipped) || 0));
+      const state: CacheState = total > 0 && done >= total ? 'complete' : d.active && !d.paused ? 'caching'
+        : done > 0 || d.skipped > 0 ? 'partial' : 'none';
+      this.emit('caching-progress', { storyKey, state, done, total });
+      const target = Number(w.getPocketPlaybackReadyCount?.(total)) || 0;
+      const ready = done;
       this.emit('buffer', { storyKey, ready, target });
     });
 
@@ -1194,12 +1197,17 @@ export class RealBridge implements CoreBridge {
     const chapter = Number(s.progressChapter) || 0;
     const paragraph = Number(s.progressParagraph) || 0;
     const job = w.BufferManager;
-    const jobActive = job?.isActive && w.currentStory && keyOf(w.currentStory) === summary.key;
-    const cache: LibraryEntry['cache'] = jobActive
-      ? { state: 'caching', done: Number(job.cachedCount) || 0, total: Number(job.totalToCache) || 0 }
-      : (s.audioCached || s.isCached)
-        ? { state: 'complete', done: 1, total: 1 }
-        : { state: 'none', done: 0, total: 0 };
+    const jobMatches = job?.sessionStoryRefs?.has(summary.key) === true;
+    const done = jobMatches ? Number(job.getReadyCount?.()) || 0 : 0;
+    const total = jobMatches ? Number(job.totalToCache) || 0 : 0;
+    let cache: LibraryEntry['cache'] = { state: 'none', done: 0, total: 0 };
+    if (jobMatches && job.isActive && !job.paused) {
+      cache = { state: 'caching', done, total };
+    } else if (total > 0 && (job.skippedCount > 0 || (done > 0 && done < total))) {
+      cache = { state: 'partial', done, total };
+    } else if (s.audioCached || s.isCached) {
+      cache = { state: 'complete', done: 1, total: 1 };
+    }
     return {
       story: summary,
       addedAt: Number(s.addedAt) || 0,

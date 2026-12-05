@@ -27,17 +27,9 @@ test('a locked silent session has a bounded stall watchdog', async () => {
   assert.match(audio, /if \(window\.isPlaying\) \{\s*startBgKeepAlive\(\);\s*_preloadNextParagraphAudio\(\);\s*_watchBackgroundPlayback\(\);/);
   assert.match(audio, /lastProgressAt >= BACKGROUND_PLAYBACK_STALL_MS\) \{\s*_stopStalledPlayback\(\)/);
 });
-test('window._resetPocketEngineForBackend is reachable from buffer_manager.js', async () => {
-  // buffer_manager's caching circuit breaker (2+ consecutive errors) recovers by
-  // calling window._resetPocketEngineForBackend() — it runs in a different module
-  // scope than audio_core.js, so the reset function MUST be attached to window or
-  // the `typeof window._resetPocketEngineForBackend === 'function'` guard is
-  // always false and the recovery path silently never fires, letting background
-  // caching stall on a bad worker instead of resetting it.
-  const audio = await read('public/assets/js/audio_core.js');
+test('an offline render failure leaves the shared playback worker alone', async () => {
   const buffer = await read('public/assets/js/buffer_manager.js');
-  assert.match(audio, /window\._resetPocketEngineForBackend = _resetPocketEngineForBackend;/);
-  assert.match(buffer, /typeof window\._resetPocketEngineForBackend === 'function'/);
+  assert.doesNotMatch(buffer, /window\._resetPocketEngineForBackend/);
 });
 
 test('locked synthesis has a shorter cancellation deadline', async () => {
@@ -45,7 +37,7 @@ test('locked synthesis has a shorter cancellation deadline', async () => {
   assert.match(audio, /const FOREGROUND_TIMEOUT_MS = 60000;/);
   assert.match(audio, /const BACKGROUND_TIMEOUT_MS = 25000;/);
   assert.match(audio, /const timeoutMs = budgetMs\(\);[\s\S]*?cancel_generation/);
-  assert.match(audio, /document\.hidden \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS/);
+  assert.match(audio, /document\.hidden && !cache \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS/);
 });
 test('local-file-path intercept in loadStory does not swallow the app\'s own internal reference URLs', async () => {
   // loadStory's "user pasted a local filesystem path" heuristic used a bare
@@ -71,4 +63,74 @@ test('returning to the same story resumes an interrupted preparation', async () 
   assert.match(audio, /_recoverStalledPlayback\('visible'\);\s*_closeLockSession\(\);\s*_resumeForegroundRunway\(\);/);
   assert.match(audio, /pending && !window\.isPlaying && _runwayContext\(\)\?\.key === pending\.key/);
   assert.match(audio, /prepareNarrationRunway\(\{ target: pending\.target \}\)/);
+});
+
+test('an urgent playback attempt dispatches through the bulk cooldown', async () => {
+  const audio = await read('public/assets/js/audio_core.js');
+  const source = audio.match(/^async function _generatePocketAttempt\([\s\S]*?^\}/m)?.[0];
+  assert.ok(source);
+  const waitCalls = [];
+  const renders = [];
+  const worker = { cacheRuntime: {} };
+  const dispatch = new Function('waitCalls', 'renders', 'worker', `
+    let _pocketWorkEpoch = 0;
+    const _canRunPocketWork = () => true;
+    const _narrationWorkBudget = { delay: () => { waitCalls.push(true); return 0; } };
+    const ensurePocketVoiceLoaded = async (voice) => voice;
+    const _ensurePocketBackendOptimizedForVoice = async () => {};
+    const _buildPocketProsodyOpts = (_voice, options) => options;
+    const _selectReadyPocketWorker = () => worker;
+    const _effectiveProsodyTier = () => 'balanced';
+    const _runPocketWorkerGeneration = async (_worker, text, _voice, _opts, handlers) => {
+      renders.push({ text, priority: handlers.priority });
+      return { audio: [1] };
+    };
+    const _inspectPocketAudioQuality = () => ({ ok: true });
+    const _prosodyCacheTag = () => '#fixture';
+    ${source}
+    return _generatePocketAttempt;
+  `)(waitCalls, renders, worker);
+
+  const route = { engine: 'pocket', voiceId: 'paul_neutral' };
+  const urgent = await dispatch(null, 'Listen now', route, 0, { priority: true, urgent: true });
+  assert.equal(urgent.quality.ok, true);
+  assert.deepEqual(waitCalls, []);
+  await dispatch(null, 'Save offline', route, 0, { cache: true });
+  assert.equal(waitCalls.length, 1);
+  assert.deepEqual(renders, [
+    { text: 'Listen now', priority: true },
+    { text: 'Save offline', priority: undefined },
+  ]);
+});
+
+test('superseding a play request cancels the exact worker job and releases its queue slot', async () => {
+  const audio = await read('public/assets/js/audio_core.js');
+  const source = audio.match(/^async function _runPocketWorkerGeneration\([\s\S]*?^\}/m)?.[0];
+  assert.ok(source);
+  const queue = {};
+  const run = new Function('ttsQueue', `
+    let ttsMsgId = 20;
+    const document = { hidden: true };
+    const navigator = { userAgent: 'Android' };
+    const isMobileLikePlatform = () => true;
+    const _narrationWorkBudget = { start: () => () => {} };
+    ${source}
+    return _runPocketWorkerGeneration;
+  `)(queue);
+  const messages = [];
+  const worker = { activeTasks: 0, worker: { postMessage: (msg) => messages.push(msg) } };
+  const firstRequest = new AbortController();
+  const first = run(worker, 'Old position', 'paul', {}, { signal: firstRequest.signal, priority: true });
+  assert.equal(worker.activeTasks, 1);
+  firstRequest.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  assert.deepEqual(messages[1], { type: 'cancel_generation', id: 20 });
+  assert.equal(worker.activeTasks, 0);
+  assert.deepEqual(Object.keys(queue), []);
+
+  const next = run(worker, 'New position', 'paul', {}, { priority: true });
+  assert.equal(messages[2].isPriority, true);
+  queue[21].resolve('rendered');
+  assert.equal(await next, 'rendered');
+  assert.equal(worker.activeTasks, 0);
 });

@@ -27,7 +27,7 @@ test('a streamed paragraph that is rejected is rendered whole, not left in silen
   assert.match(rejected, /stream\.stop\(\);/);
   assert.match(rejected, /if \(_activePocketStream === stream\) _activePocketStream = null;/);
   assert.match(rejected, /streamedPlayback = false;/);
-  assert.match(rejected, /audioBlob = await window\.generateChunk\(text, cleanVoice, \{ storyTitle: title, chapIdx, paraIdx \}\);/);
+  assert.match(rejected, /audioBlob = await window\.generateChunk\(text, cleanVoice, request\);/);
   // The old shape must not come back.
   assert.doesNotMatch(play, /\} else stream\.stop\(\);/);
 });

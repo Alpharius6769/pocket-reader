@@ -18,7 +18,7 @@ test('the next paragraph is resolved before the boundary, not inside it', async 
   assert.match(source, /async function _preloadNextParagraphAudio/);
   // Kicked off once the current paragraph is actually playing, when the tab
   // still has normal execution time.
-  assert.match(source, /await window\.currentAudio\.play\(\);[\s\S]{0,400}?_preloadNextParagraphAudio\(\)/);
+  assert.match(source, /await window\.currentAudio\.play\(\);[\s\S]{0,550}?_preloadNextParagraphAudio\(\)/);
   // Claimed synchronously — no storage round-trip on the hot path.
   assert.match(source, /let audioBlob = _takePreloadedParagraph\(/);
 });
@@ -46,10 +46,10 @@ test('the paragraph-end handler starts audio before bookkeeping', async () => {
     'playback must be started before daily/achievement bookkeeping runs');
 });
 
-test('offline saving stops when the app goes into the background', async () => {
+test('explicit offline saving is checkpointed when the app goes into the background', async () => {
   const source = await read('public/assets/js/buffer_manager.js');
-  assert.match(source, /async _loop\(gen\) \{\s*if \(document\.hidden/);
-  assert.match(source, /if \(document\.hidden && \(BufferManager\.isActive \|\| BufferManager\.paused\)\) \{\s*BufferManager\.stop\(\{ quiet: true \}\)/);
+  assert.match(source, /canContinueInBackground\(\) \{\s*return this\.isActive && !this\.paused && this\.mode === 'Permanent';/);
+  assert.match(source, /if \(document\.hidden\) \{\s*if \(BufferManager\.isActive \|\| BufferManager\.paused\) _persistCacheJob\(BufferManager\);/);
   assert.doesNotMatch(source, /new MessageChannel\(|wakeLock\.request/);
 });
 test('only active Pocket playback can start the keep-alive', async () => {

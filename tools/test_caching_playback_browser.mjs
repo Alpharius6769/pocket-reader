@@ -4,15 +4,16 @@
 
 import { createServer } from 'node:http';
 import { readFileSync, statSync } from 'node:fs';
-import { resolve, extname } from 'node:path';
+import { resolve, extname, sep as pathSeparator } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { chromium } = require('../tests/webkit-smoke/node_modules/playwright');
+const { chromium, webkit } = require('../tests/webkit-smoke/node_modules/playwright');
+const useWebKit = process.argv.includes('--webkit');
 const root = resolve('public');
 const chrome = resolve(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 statSync(root);
-statSync(chrome);
+if (!useWebKit && process.platform === 'win32') statSync(chrome);
 
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -50,8 +51,12 @@ const server = createServer((request, response) => {
       response.end(shell);
       return;
     }
+    if (url.pathname === '/favicon.ico') {
+      response.writeHead(204).end();
+      return;
+    }
     const path = resolve(root, `.${decodeURIComponent(url.pathname)}`);
-    if (!path.startsWith(`${root}\\`)) throw new Error('invalid path');
+    if (!path.startsWith(`${root}${pathSeparator}`)) throw new Error('invalid path');
     const body = readFileSync(path);
     response.writeHead(200, {
       'Content-Type': mime[extname(path)] || 'application/octet-stream',
@@ -71,13 +76,25 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 let browser;
 
 try {
-  browser = await chromium.launch({ executablePath: chrome, headless: true });
+  browser = await (useWebKit ? webkit : chromium).launch({
+    headless: true,
+    ...(!useWebKit && process.platform === 'win32' ? { executablePath: chrome } : {}),
+  });
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.stack || String(error)));
   await page.goto(origin, { waitUntil: 'load' });
 
   const result = await page.evaluate(async () => {
+    let hidden = false;
+    Object.defineProperties(document, {
+      hidden: { configurable: true, get: () => hidden },
+      visibilityState: { configurable: true, get: () => hidden ? 'hidden' : 'visible' },
+    });
+    const setHidden = (value) => {
+      hidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
     await new Promise((resolveDelete, rejectDelete) => {
       const request = indexedDB.deleteDatabase('PocketReaderDB');
       request.onsuccess = () => resolveDelete();
@@ -115,8 +132,8 @@ try {
       return new Blob([new Uint8Array(256)], { type: 'audio/wav' });
     };
 
-    const storageModule = await import('/assets/js/storage_core.js?v=storage-v71');
-    await import('/assets/js/buffer_manager.js?v=buffer-v165');
+    const storageModule = await import('/assets/js/storage_core.js?v=storage-v76');
+    await import('/assets/js/buffer_manager.js?v=buffer-v175');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{
@@ -137,20 +154,20 @@ try {
       author: 'Test',
       chapters: [{ title: 'Chapter 1', paragraphs: Array.from({ length: count }, (_, i) => `Paragraph ${i + 1} has enough story words to narrate.`) }],
     });
-    const waitComplete = async () => {
+    const waitComplete = async (label) => {
       const started = Date.now();
       while (Date.now() - started < 15000) {
         if (!window.BufferManager.isActive
             && window.BufferManager.cachedCount === window.BufferManager.totalToCache) return;
         await new Promise((resolveWait) => setTimeout(resolveWait, 20));
       }
-      throw new Error(`Cache did not complete: ${window.BufferManager.cachedCount}/${window.BufferManager.totalToCache}`);
+      throw new Error(`Cache did not complete (${label}): ${window.BufferManager.cachedCount}/${window.BufferManager.totalToCache}, ${document.querySelector('#caching-progress-text')?.textContent}`);
     };
 
     const storyA = makeStory('browser-cache-story-a', 22);
     window.currentStory = storyA;
     await window.BufferManager.start('Normal');
-    await waitComplete();
+    await waitComplete('cold');
     const cold = {
       ensureCalls,
       ready: window.BufferManager.getReadyCount(),
@@ -159,7 +176,7 @@ try {
 
     ensureCalls = 0;
     await window.BufferManager.start('Normal');
-    await waitComplete();
+    await waitComplete('warm');
     const warm = {
       ensureCalls,
       ready: window.BufferManager.getReadyCount(),
@@ -184,10 +201,73 @@ try {
       active: window.BufferManager.isActive,
     };
 
+    const makeAudio = () => new Blob([new Uint8Array(256)], { type: 'audio/wav' });
+    const waitForCache = async (condition) => {
+      const limit = Date.now() + 6000;
+      while (!condition() && Date.now() < limit) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      }
+      if (!condition()) throw new Error('Cache transition did not complete');
+    };
+    const manager = window.BufferManager;
+    const jobKey = 'pr_cache_job_resume_v1';
+    const storyC = makeStory('browser-cache-background', 5);
+    window.currentStory = storyC;
+    const firstText = storyC.chapters[0].paragraphs[0];
+    await storageModule.saveAudioChunk(storyC.storyKey, 0, 0, 'pocket', 'alba', makeAudio(), false, firstText);
+    const hiddenRenders = [];
+    window.generateChunk = async (_text, _voice, ctx) => {
+      if (hidden) hiddenRenders.push(ctx.paraIdx);
+      return makeAudio();
+    };
+    await manager.start('Permanent');
+    setHidden(true);
+    const checkpoint = JSON.parse(localStorage.getItem(jobKey));
+    await waitForCache(() => manager.getReadyCount() >= 2);
+    const cachedWhileHidden = manager.getReadyCount();
+    const snapshot = localStorage.getItem(jobKey);
+    manager.stop({ quiet: true });
+    localStorage.setItem(jobKey, snapshot);
+    setHidden(false);
+    manager._resumeAttempted = false;
+    window.loadStory = async () => {};
+    window.isPocketDeviceConstrained = () => false;
+    await manager.restorePersistedJob();
+    await waitComplete('background restore');
+    await storageModule.clearAudioCache(false, true);
+    const promoted = !!await storageModule.getAudioChunk(storyC.storyKey, 0, 0, 'pocket', 'alba', firstText);
+    const background = { cachedWhileHidden, hiddenRenders, checkpointMode: checkpoint?.mode, promoted, finished: storyC.audioCached };
+
+    const storyD = makeStory('browser-cache-partial', 2);
+    window.currentStory = storyD;
+    const attempts = [];
+    window.generateChunk = async (_text, _voice, ctx) => {
+      const blob = makeAudio();
+      if (ctx.paraIdx === 0) {
+        attempts.push(ctx.cacheAttempt);
+        blob.pocketBestEffort = true;
+      }
+      return blob;
+    };
+    await manager.start('Permanent');
+    await waitComplete('partial');
+    const partial = { done: manager.getReadyCount(), skipped: manager.skippedCount, markedComplete: storyD.audioCached, attempts };
+    const repairs = [];
+    window.generateChunk = async (_text, _voice, ctx) => {
+      repairs.push(ctx.paraIdx);
+      return makeAudio();
+    };
+    await manager.start('Permanent');
+    await waitComplete('repair');
+    const repairedSave = { done: manager.getReadyCount(), markedComplete: storyD.audioCached, repairs };
+
     return {
       cold,
       warm,
       stopped,
+      background,
+      partial,
+      repairedSave,
       repairedNarration: {
         text: repairedText,
         clean: repairedText.includes('The first real sentence.')
@@ -208,6 +288,18 @@ try {
     && result.stopped.afterSettle === result.stopped.stoppedAt
     && result.stopped.playbackReady === false
     && result.stopped.active === false
+    && result.background.checkpointMode === 'Permanent'
+    && result.background.cachedWhileHidden >= 2
+    && result.background.hiddenRenders.includes(1)
+    && result.background.promoted
+    && result.background.finished === true
+    && result.partial.done === 1
+    && result.partial.skipped === 1
+    && result.partial.markedComplete === false
+    && result.partial.attempts.join(',') === '0,1,2'
+    && result.repairedSave.done === 2
+    && result.repairedSave.markedComplete === true
+    && result.repairedSave.repairs.join(',') === '0'
     && result.repairedNarration.clean
     && pageErrors.length === 0;
 

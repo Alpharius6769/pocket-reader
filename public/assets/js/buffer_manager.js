@@ -1,5 +1,5 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v71';
+import { saveAudioChunk, getAudioChunk } from './storage_core.js?v=storage-v76';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
@@ -724,6 +724,10 @@ export const BufferManager = {
   _backendPreparationPromise: null,
   _backendParallelStarted: false,
 
+  canContinueInBackground() {
+    return this.isActive && !this.paused && this.mode === 'Permanent';
+  },
+
   getReadyCount() {
     return Math.max(0, Number(this.cachedCount || 0) - Number(this.skippedCount || 0));
   },
@@ -797,7 +801,7 @@ export const BufferManager = {
     this._syncUiTicker();
     ui.playButtons();
 
-    const pct = this.totalToCache > 0 ? Math.floor((this.cachedCount / this.totalToCache) * 100) : 0;
+    const pct = this.totalToCache > 0 ? Math.floor((this.getReadyCount() / this.totalToCache) * 100) : 0;
     if (this.fillEl) this.fillEl.style.width = `${pct}%`;
     ui.bufferChanged(this);
 
@@ -807,7 +811,7 @@ export const BufferManager = {
     const runwayText = this.cachedCount > 0 ? ` · ~${runway} ready` : '';
     let statusText;
     if (this.isActive && !this.paused) {
-      statusText = `Caching: ${pct}% (${this.cachedCount}/${this.totalToCache} paragraphs${runwayText})`;
+      statusText = `Caching: ${pct}% (${this.getReadyCount()}/${this.totalToCache} paragraphs${runwayText})`;
       statusText += this._liveRenderHint();
       if (this._coolingUntil && this._coolingUntil > Date.now()) {
         statusText += ` - cooling pause (${Math.ceil((this._coolingUntil - Date.now()) / 1000)}s) to protect your device`;
@@ -829,20 +833,23 @@ export const BufferManager = {
       if (!window.isPlaying) window.stopBgKeepAlive?.();
     } else if (this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
       statusText = this.skippedCount > 0
-        ? `✅ Cache complete! (${this.totalToCache - this.skippedCount}/${this.totalToCache}; ${this.skippedCount} skipped${runwayText})`
+        ? `Saved ${this.getReadyCount()}/${this.totalToCache} paragraphs. ${this.skippedCount} still need audio. Tap Save to retry.`
         : `✅ Cache complete! (${this.totalToCache} paragraphs${runwayText})`;
       if (window.currentStory) {
-        window.currentStory.isCached = true;
-        window.currentStory.audioCached = true;
+        const complete = this.skippedCount === 0;
+        window.currentStory.isCached = complete;
+        window.currentStory.audioCached = complete;
         if (window.userProfile?.library) {
           const ref = window.currentStory.storyKey || window.getStoryStableKey?.(window.currentStory) || window.currentStory.title;
           const entry = window.findLibraryStoryByRef?.(ref);
           if (entry) {
-            entry.isCached = true;
-            entry.audioCached = true;
+            entry.isCached = complete;
+            entry.audioCached = complete;
           }
         }
         if (typeof window.saveLocalData === 'function') window.saveLocalData();
+        ui.libraryChanged(true);
+        ui.progressChanged();
       }
       if (awayBar) awayBar.classList.remove('caching');
       _clearPersistedCacheJob();
@@ -937,14 +944,14 @@ export const BufferManager = {
           }
         } else if (this.mode === 'Permanent') {
           if (this.cachingModalText) {
-            this.cachingModalText.innerHTML = `<div style="background:rgba(255,165,0,0.1); border:1px solid rgba(255,165,0,0.35); padding:10px; border-radius:8px; margin-bottom:15px; text-align:center;"><strong style="color:var(--accent-gold); font-size:1.1rem;">Saving this story for offline listening</strong><br><span style="font-size:0.85rem;color:var(--text-muted)">Hide this panel to keep Pocket Reader working. Pause or stop from Settings when needed.</span></div>Caching: <strong style="color:var(--accent-color)">${_escapeCacheStatus(currentStory)}</strong><br><span style="font-size:0.85rem;color:var(--text-muted)">Ch ${this.queue[0].chapIdx + 1}, Para ${this.queue[0].paraIdx + 1}...</span>`;
+            this.cachingModalText.innerHTML = `<div style="background:rgba(255,165,0,0.1); border:1px solid rgba(255,165,0,0.35); padding:10px; border-radius:8px; margin-bottom:15px; text-align:center;"><strong style="color:var(--accent-gold); font-size:1.1rem;">Saving this story for offline listening</strong><br><span style="font-size:0.85rem;color:var(--text-muted)">Saving can continue in the background. If the browser suspends the app, saving resumes when you return.</span></div>Caching: <strong style="color:var(--accent-color)">${_escapeCacheStatus(currentStory)}</strong><br><span style="font-size:0.85rem;color:var(--text-muted)">Ch ${this.queue[0].chapIdx + 1}, Para ${this.queue[0].paraIdx + 1}...</span>`;
           }
         } else {
           if (this.cachingModalText) this.cachingModalText.innerHTML = `Caching: <strong style="color:var(--accent-color)">${_escapeCacheStatus(currentStory)}</strong><br><span style="font-size:0.85rem;color:var(--text-muted)">Ch ${this.queue[0].chapIdx + 1}, Para ${this.queue[0].paraIdx + 1}...</span>`;
         }
-      } else if (this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
-        if (this.cachingModalText) this.cachingModalText.innerText = this.isReverifying ? `Cache verified! Playback ready.` : `Caching complete!`;
-        if (this.cachingModalEl && this.cachingModalEl.style.display !== 'none') {
+      } else if (!this.isActive && this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
+        if (this.cachingModalText) this.cachingModalText.innerText = statusText;
+        if (!this.skippedCount && this.cachingModalEl && this.cachingModalEl.style.display !== 'none') {
           setTimeout(() => {
             this.cachingModalEl.classList.remove('active');
             setTimeout(() => this.cachingModalEl.style.display = 'none', 300);
@@ -1053,8 +1060,10 @@ export const BufferManager = {
   },
 
   async start(mode = 'Normal') {
-    if (document.hidden || !_isNeuralEngine(_resolveActiveEngine())) return;
+    if (!_isNeuralEngine(_resolveActiveEngine()) || (document.hidden && mode !== 'Permanent')) return;
     if (window.deferForDeviceSetup?.(() => this.start(mode))) return;
+    this._jobController?.abort();
+    this._jobController = new AbortController();
     this.mode = mode;
     this.paused = false;
     this.itemsSynthesizedThisSession = 0;
@@ -1161,6 +1170,7 @@ export const BufferManager = {
     // cancelled in the browser, but its eventual result must not write audio
     // or increment the counters of a later story/run.
     this._generation++;
+    this._jobController?.abort();
     this.isActive = false;
     this.paused = false;
     this.queue = [];
@@ -1250,7 +1260,7 @@ export const BufferManager = {
       }
       const loadedRef = window.currentStory?.storyKey || window.getStoryStableKey?.(window.currentStory) || window.currentStory?.title;
       if (loadedRef !== jobRef) return;
-      await _awaitMobileNarrationGesture('cache');
+      if (job.mode !== 'Permanent') await _awaitMobileNarrationGesture('cache');
       // Must go through the isolation handoff — direct start() is 1-thread slow mode.
       if (typeof window.startCaching === 'function') {
         window.startCaching(job.mode || 'Normal');
@@ -1341,14 +1351,14 @@ export const BufferManager = {
       this._backendPreparationPromise = (async () => {
         this._showModalStatus('Loading the narration engine for uncached audio...');
         await window.ensurePocketBackendOptimized?.(voice);
-        if (gen !== this._generation || document.hidden) return;
+        if (gen !== this._generation || !this.isActive) return;
         let workers = 1;
         try {
           workers = Math.max(1, Number(await window.preparePocketCacheWorkerPool?.()) || 1);
         } catch (error) {
           console.warn('[Cache] Parallel worker preparation retained one worker:', error?.message || error);
         }
-        if (gen !== this._generation || document.hidden) return;
+        if (gen !== this._generation || !this.isActive) return;
         this.maxWorkers = workers;
         this._showModalStatus(`Caching narration — ${_narrationRuntimeLabel()}`);
         if (workers > 1 && !this._backendParallelStarted && gen === this._generation) {
@@ -1368,7 +1378,8 @@ export const BufferManager = {
   },
 
   async _loop(gen) {
-    if (document.hidden || gen !== this._generation) return;   // a newer run has superseded this loop
+    if (gen !== this._generation) return;
+    if (document.hidden && this.isActive && !this.paused && !this.canContinueInBackground()) return;
     if (this._coolingUntil > Date.now()) {
       this._scheduleLoop(gen, this._coolingUntil - Date.now());
       return;
@@ -1386,25 +1397,17 @@ export const BufferManager = {
       this.updateUI();
       return;
     }
-    if (window._pocketLiveSynthActive) {
-      setTimeout(() => this._loop(gen), this._cacheThrottleDelay());
+    if (window._pocketLiveSynthActive || (!document.hidden && window.getNarrationRunway?.()?.preparing)) {
+      this._scheduleLoop(gen, this._cacheThrottleDelay());
       return;
     }
-    // Respect max worker limit
-    if (this.activeWorkers >= this.maxWorkers) {
-      if (this._lastChunkCompletedAt && (Date.now() - this._lastChunkCompletedAt > 60000)) {
-        console.warn('[Cache] Active workers stagnated for >60s. Auto-recovering worker pool state.');
-        this.activeWorkers = 0;
-        this._lastChunkCompletedAt = Date.now();
-        if (typeof window._resetPocketEngineForBackend === 'function') {
-          try { window._resetPocketEngineForBackend().catch(() => {}); } catch (_) {}
-        }
-      } else {
-        setTimeout(() => this._loop(gen), 200);
-        return;
-      }
+    const workerLimit = document.hidden ? 1 : this.maxWorkers;
+    if (this.activeWorkers >= workerLimit) {
+      this._scheduleLoop(gen, this._cacheThrottleDelay());
+      return;
     }
     const task = this.queue.shift();
+    const signal = this._jobController?.signal;
     this.activeWorkers++;
     try {
       if (!_isNeuralEngine(_resolveActiveEngine())) {
@@ -1431,256 +1434,177 @@ export const BufferManager = {
         ? window._prosodyCacheTagVariants(task.engine)
         : [window._prosodyCacheTag ? window._prosodyCacheTag(task.engine) : ''];
       for (const tag of tagVariants) {
-        existingBlob = await getAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, routedVoice + tag, task.text);
+        existingBlob = await getAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, routedVoice + tag, task.text, { pin: this.mode === 'Permanent' });
         if (existingBlob) break;
       }
-      if (gen !== this._generation || !this.isActive) {
-        this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-        return;
-      }
+      if (gen !== this._generation || !this.isActive) return;
       if (existingBlob) {
         this.cachedCount++;
         this.consecutiveErrors = 0;
-        this._consecutiveErrorRecoveryAttempted = false;
         this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-        if (this.queue.length === 0 && this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
-          this.isReverifying = false;
-          if (window.currentStory) {
-            window.currentStory.isCached = true;
-            window.currentStory.audioCached = true;
-            if (window.userProfile?.library) {
-              const ref = window.currentStory.storyKey || window.getStoryStableKey?.(window.currentStory) || window.currentStory.title;
-              const entry = window.findLibraryStoryByRef?.(ref);
-              if (entry) {
-                entry.isCached = true;
-                entry.audioCached = true;
-              }
-            }
-            if (typeof window.saveLocalData === 'function') window.saveLocalData();
-            ui.libraryChanged(true);
-            ui.progressChanged();
-          }
-        }
         this.updateUI();
         this._scheduleLoop(gen, 0);
         return;
       }
       this.isReverifying = false;
       await this._ensureCacheBackendReady(gen, routedVoice);
-      if (gen !== this._generation || !this.isActive) {
+      if (gen !== this._generation || !this.isActive) return;
+      if (this.paused || window._pocketLiveSynthActive || (!document.hidden && window.getNarrationRunway?.()?.preparing)) {
+        this.queue.unshift(task);
+        this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+        setTimeout(() => this._loop(gen), this._cacheThrottleDelay());
+        return;
+      }
+      if (typeof window.generateChunk !== 'function') {
+        console.warn('audio_core.js generator not available yet.');
+        this.queue.unshift(task);
+        this.paused = true;
+        this.updateUI();
         this.activeWorkers = Math.max(0, this.activeWorkers - 1);
         return;
       }
-        if (window._pocketLiveSynthActive) {
+      if (typeof window._neuralState === 'function') {
+        const state = window._neuralState();
+        // Poll-wait only while visible. Hidden pages throttle this 1s timer
+        // to as slow as once per minute, so in the background we fall through
+        // to generateChunk, which awaits engine readiness via a promise
+        // (promise resolution is never throttled).
+        if (state === 'loading' && !document.hidden) {
           this.queue.unshift(task);
+          this._showModalStatus('Loading AI engine into memory...');
+          setTimeout(() => this._loop(gen), 1000);
           this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-          setTimeout(() => this._loop(gen), this._cacheThrottleDelay());
           return;
         }
-        if (typeof window.generateChunk !== 'function') {
-          console.warn('audio_core.js generator not available yet.');
-          this.queue.unshift(task);
-          this.paused = true;
-          this.updateUI();
-          this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-          return;
-        }
-        if (typeof window._neuralState === 'function') {
-          const state = window._neuralState();
-          // Poll-wait only while visible. Hidden pages throttle this 1s timer
-          // to as slow as once per minute, so in the background we fall through
-          // to generateChunk, which awaits engine readiness via a promise
-          // (promise resolution is never throttled).
-          if (state === 'loading' && !document.hidden) {
-            this.queue.unshift(task);
-            this._showModalStatus('Loading AI engine into memory...');
-            setTimeout(() => this._loop(gen), 1000);
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            return;
-          }
-          if (state === 'failed') {
-            this.isActive = false;
-            this._showModalStatus('AI engine failed to load. Try Device voice instead.');
-            if (this.cachingModalDismiss) this.cachingModalDismiss.style.display = 'block';
-            ui.companion('virtue_annoyed_bubble');
-            ui.say('The neural engine failed to load. You can switch to Device voice in Settings.', 7000);
-            this.updateUI();
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            return;
-          }
-        }
-        let audioBlob = null;
-        const synthStartedAt = performance.now();
-        this._currentSynthStartedAt = Date.now();
-        try {
-          audioBlob = await window.generateChunk(task.text, routedVoice,
-            { storyTitle: task.storyTitle, chapIdx: task.chapIdx, paraIdx: task.paraIdx });
-          if (gen !== this._generation || !this.isActive) {
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            return;
-          }
-          this._currentSynthStartedAt = null;
-          this._lastSynthMs = Math.round(performance.now() - synthStartedAt);
-          const diag = window._lastPocketSynthTelemetry || null;
-          if (diag) {
-            this._lastSynthTelemetry = diag;
-            this._recordThermalSample(diag);
-            recordNarrationRtf(diag.realTimeFactor);
-          }
-        } catch (err) {
-          if (gen !== this._generation || !this.isActive) return;
-          this._currentSynthStartedAt = null;
-          // A yield is the worker standing this paragraph down so the paragraph
-          // the listener is waiting on can render first (see enqueueGeneration
-          // in pocket_worker.js). Same requeue, but its OWN counter: a yield is
-          // the system working as intended and always means a playback
-          // paragraph got rendered instead, whereas a recycle interruption is a
-          // symptom. Sharing the recycle budget would let ~6 seconds of normal
-          // listening permanently skip a paragraph that was never in trouble.
-          const yielded = err?.message === 'Narration cache yielded to playback';
-          if (yielded
-              || err?.message === 'Pocket backend reset'
-              || err?.message === 'Pocket memory-safe cache session released') {
-            // Interrupted mid-generation — normally just retry. But bound it: if
-            // the SAME paragraph keeps getting interrupted (a reset loop, e.g.
-            // the periodic recycle repeatedly landing on this one, or a worker
-            // that can't stay alive), don't re-queue forever. After a cap, skip
-            // it like the quality circuit breaker so caching moves on instead of
-            // wedging on one paragraph.
-            const counter = yielded ? 'yieldRetries' : 'resetRetries';
-            const limit = yielded ? 40 : 6;
-            task[counter] = (task[counter] || 0) + 1;
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            if (task[counter] > limit) {
-              console.warn(`[BufferManager] Paragraph ${task.chapIdx}:${task.paraIdx} interrupted (${counter}) ${task[counter]} times. Skipping to avoid a stall loop.`);
-              window.Diagnostics?.log('WARN', 'Skipped paragraph stuck in a retry loop', {
-                storyTitle: task.storyTitle, chapIdx: task.chapIdx, paraIdx: task.paraIdx,
-                reason: counter, attempts: task[counter],
-              });
-              // Count the skip as processed so the job can still reach 100% /
-              // "complete" instead of sitting one short forever per skipped para.
-              this.cachedCount++;
-              this.skippedCount++;
-              this._scheduleLoop(gen, 100);
-              return;
-            }
-            console.log("[BufferManager] Chunk generation interrupted (%s). Retrying paragraph...", err.message);
-            // A recycle goes back to the front (nothing else is competing for
-            // the worker). A yield goes to the BACK: retrying it immediately
-            // just loses the race to the next playback render, and every other
-            // paragraph in the queue would sit behind it while it does.
-            if (yielded) this.queue.push(task);
-            else this.queue.unshift(task);
-            this._scheduleLoop(gen, yielded ? 250 : 100);
-            return;
-          }
-          console.error("generateChunk failed:", err);
+        if (state === 'failed') {
           this.isActive = false;
-          this._showModalStatus('Neural engine failed: ' + err.message);
+          this._showModalStatus('AI engine failed to load. Try Device voice instead.');
           if (this.cachingModalDismiss) this.cachingModalDismiss.style.display = 'block';
+          ui.companion('virtue_annoyed_bubble');
+          ui.say('The neural engine failed to load. You can switch to Device voice in Settings.', 7000);
           this.updateUI();
           this.activeWorkers = Math.max(0, this.activeWorkers - 1);
           return;
         }
-        if (audioBlob) {
-          const writeStartedAt = performance.now();
-          await saveAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, this.mode === 'Permanent', task.text);
-          if (gen !== this._generation || !this.isActive) {
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            return;
-          }
-          window.Diagnostics?.log('INFO', 'Pocket background cache write', {
-            indexedDbWriteMs: Math.round(performance.now() - writeStartedAt),
-            bytes: audioBlob.size,
-            storyTitle: task.storyTitle,
-            chapIdx: task.chapIdx,
-            paraIdx: task.paraIdx,
-          });
-        } else {
-          this.consecutiveErrors++;
-          task.failCount = (task.failCount || 0) + 1;
-          // generateChunk already made its one lower-temperature quality retry.
-          // Re-running the same deterministic paragraph two more times only
-          // wastes cache time and produces the same rejected audio.
-          const qualityFailure = window._lastPocketQualityFailure;
-          if (qualityFailure?.text === task.text && qualityFailure?.voice === routedVoice) {
-            task.failCount = 3;
-          }
-
-          if (task.failCount >= 3) {
-            console.warn(`[BufferManager] Paragraph ${task.chapIdx}:${task.paraIdx} failed 3 times. Circuit breaker skipping paragraph to prevent infinite loop.`);
-            window.Diagnostics?.log('WARN', 'Skipped un-synthesizable paragraph during caching', {
-              storyTitle: task.storyTitle,
-              chapIdx: task.chapIdx,
-              paraIdx: task.paraIdx,
-              failCount: task.failCount,
+      }
+      let audioBlob = null;
+      const synthStartedAt = performance.now();
+      this._currentSynthStartedAt = Date.now();
+      try {
+        audioBlob = await window.generateChunk(task.text, routedVoice, {
+          storyTitle: task.storyTitle, chapIdx: task.chapIdx, paraIdx: task.paraIdx,
+          cache: true, cacheAttempt: task.failCount || 0, signal,
+        });
+        if (gen !== this._generation || !this.isActive) return;
+        this._currentSynthStartedAt = null;
+        this._lastSynthMs = Math.round(performance.now() - synthStartedAt);
+        const diag = window._lastPocketSynthTelemetry || null;
+        if (diag) {
+          this._lastSynthTelemetry = diag;
+          this._recordThermalSample(diag);
+          recordNarrationRtf(diag.realTimeFactor);
+        }
+      } catch (err) {
+        if (gen !== this._generation || !this.isActive) return;
+        this._currentSynthStartedAt = null;
+        // A yield is the worker standing this paragraph down so the paragraph
+        // the listener is waiting on can render first (see enqueueGeneration
+        // in pocket_worker.js). Same requeue, but its OWN counter: a yield is
+        // the system working as intended and always means a playback
+        // paragraph got rendered instead, whereas a recycle interruption is a
+        // symptom. Sharing the recycle budget would let ~6 seconds of normal
+        // listening permanently skip a paragraph that was never in trouble.
+        const yielded = err?.message === 'Narration cache yielded to playback';
+        if (yielded
+            || err?.message === 'Pocket backend reset'
+            || err?.message === 'Pocket memory-safe cache session released') {
+          // Interrupted mid-generation — normally just retry. But bound it: if
+          // the SAME paragraph keeps getting interrupted (a reset loop, e.g.
+          // the periodic recycle repeatedly landing on this one, or a worker
+          // that can't stay alive), don't re-queue forever. After a cap, skip
+          // it like the quality circuit breaker so caching moves on instead of
+          // wedging on one paragraph.
+          const counter = yielded ? 'yieldRetries' : 'resetRetries';
+          const limit = yielded ? 40 : 6;
+          task[counter] = (task[counter] || 0) + 1;
+          this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+          if (task[counter] > limit) {
+            console.warn(`[BufferManager] Paragraph ${task.chapIdx}:${task.paraIdx} interrupted (${counter}) ${task[counter]} times. Skipping to avoid a stall loop.`);
+            window.Diagnostics?.log('WARN', 'Skipped paragraph stuck in a retry loop', {
+              storyTitle: task.storyTitle, chapIdx: task.chapIdx, paraIdx: task.paraIdx,
+              reason: counter, attempts: task[counter],
             });
-            this.consecutiveErrors = 0;
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            // Count the skip as processed so a story with a few un-synthesizable
-            // paragraphs still reaches "complete" instead of stalling one short
-            // per skip (the "stuck at 2098/2106" symptom).
             this.cachedCount++;
             this.skippedCount++;
             this._scheduleLoop(gen, 100);
             return;
           }
-
-          if (this.consecutiveErrors >= 2 && typeof window._resetPocketEngineForBackend === 'function') {
-            try { await window._resetPocketEngineForBackend(); } catch (_) {}
-          }
-
-          this.queue.unshift(task);
-          if (this.consecutiveErrors >= 5) {
-            if (!this._consecutiveErrorRecoveryAttempted && typeof window._resetPocketEngineForBackend === 'function') {
-              this._consecutiveErrorRecoveryAttempted = true;
-              console.warn('[BufferManager] 5 consecutive errors encountered. Attempting full engine reset before pause.');
-              try { await window._resetPocketEngineForBackend(); } catch (_) {}
-              this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-              this._scheduleLoop(gen, 3000);
-              return;
-            }
-            this.isActive = false;
-            this._consecutiveErrorRecoveryAttempted = false;
-            if (this.cachingModalEl) {
-              this.cachingModalEl.style.display = 'flex';
-              this.cachingModalEl.classList.add('active');
-            }
-            this._showModalStatus('Could not synthesize audio. Neural engine unavailable.');
-            if (this.cachingModalDismiss) this.cachingModalDismiss.style.display = 'block';
-            this.updateUI();
-            this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-            return;
-          }
-          this._scheduleLoop(gen, 1500);
-          this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+          console.log("[BufferManager] Chunk generation interrupted (%s). Retrying paragraph...", err.message);
+          // A recycle goes back to the front (nothing else is competing for
+          // the worker). A yield goes to the BACK: retrying it immediately
+          // just loses the race to the next playback render, and every other
+          // paragraph in the queue would sit behind it while it does.
+          if (yielded) this.queue.push(task);
+          else this.queue.unshift(task);
+          this._scheduleLoop(gen, yielded ? 250 : 100);
           return;
         }
+        console.error("generateChunk failed:", err);
+        this.isActive = false;
+        this._showModalStatus('Neural engine failed: ' + err.message);
+        if (this.cachingModalDismiss) this.cachingModalDismiss.style.display = 'block';
+        this.updateUI();
+        this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+        return;
+      }
+      if ((this.paused || (document.hidden && !this.canContinueInBackground())) && (!audioBlob || audioBlob.pocketBestEffort)) {
+        this.queue.unshift(task);
+        this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+        this.updateUI();
+        this._scheduleLoop(gen);
+        return;
+      }
+      if (audioBlob && !audioBlob.pocketBestEffort) {
+        const writeStartedAt = performance.now();
+        await saveAudioChunk(task.storyRef || task.storyTitle, task.chapIdx, task.paraIdx, task.engine, audioBlob.pocketCacheVoice || cacheVoice, audioBlob, this.mode === 'Permanent', task.text);
+        if (gen !== this._generation || !this.isActive) return;
+        window.Diagnostics?.log('INFO', 'Pocket background cache write', {
+          indexedDbWriteMs: Math.round(performance.now() - writeStartedAt),
+          bytes: audioBlob.size,
+          storyTitle: task.storyTitle,
+          chapIdx: task.chapIdx,
+          paraIdx: task.paraIdx,
+        });
+      } else {
+        this.consecutiveErrors++;
+        task.failCount = (task.failCount || 0) + 1;
+        if (task.failCount >= 3) {
+          console.warn(`[BufferManager] Paragraph ${task.chapIdx}:${task.paraIdx} failed 3 times. Circuit breaker skipping paragraph to prevent infinite loop.`);
+          window.Diagnostics?.log('WARN', 'Skipped un-synthesizable paragraph during caching', {
+            storyTitle: task.storyTitle,
+            chapIdx: task.chapIdx,
+            paraIdx: task.paraIdx,
+            failCount: task.failCount,
+          });
+          this.consecutiveErrors = 0;
+          this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+          this.cachedCount++;
+          this.skippedCount++;
+          this._scheduleLoop(gen, 100);
+          return;
+        }
+
+        this.queue.unshift(task);
+        this._scheduleLoop(gen, 1500);
+        this.activeWorkers = Math.max(0, this.activeWorkers - 1);
+        return;
+      }
       this.cachedCount++;
       this.itemsSynthesizedThisSession++;
-      this._lastChunkCompletedAt = Date.now();
       this.consecutiveErrors = 0;
-      this._consecutiveErrorRecoveryAttempted = false;
       this.activeWorkers = Math.max(0, this.activeWorkers - 1);
-      if (this.queue.length === 0 && this.cachedCount >= this.totalToCache && this.totalToCache > 0) {
-        this.isReverifying = false;
-        if (window.currentStory) {
-          window.currentStory.isCached = true;
-          window.currentStory.audioCached = true;
-          if (window.userProfile?.library) {
-            const ref = window.currentStory.storyKey || window.getStoryStableKey?.(window.currentStory) || window.currentStory.title;
-            const entry = window.findLibraryStoryByRef?.(ref);
-            if (entry) {
-              entry.isCached = true;
-              entry.audioCached = true;
-            }
-          }
-          if (typeof window.saveLocalData === 'function') window.saveLocalData();
-          ui.libraryChanged(true);
-          ui.progressChanged();
-        }
-      }
       await this._prefetchNextVoice();
+      if (gen !== this._generation || !this.isActive) return;
       const thermal = evaluateCpuThermalRest(this._thermalHistory || []);
       if (thermal.rest && this.isActive && this.cachedCount < this.totalToCache) {
         // The chip is running hot enough to throttle itself: give it a real
@@ -1701,6 +1625,7 @@ export const BufferManager = {
       this.updateUI();
       this._scheduleLoop(gen, this._cacheThrottleDelay());
     } catch (e) {
+      if (gen !== this._generation || !this.isActive) return;
       console.error('Cache loop error:', e);
       this.consecutiveErrors++;
       if (this.consecutiveErrors >= 3) {
@@ -1745,14 +1670,17 @@ window.addEventListener('pagehide', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && (BufferManager.isActive || BufferManager.paused)) {
-    BufferManager.stop({ quiet: true });
-    if (window.isPlaying && !window._pocketLiveSynthActive) window.stopPocketNarrationWork?.();
-    ui.notify('Offline saving stopped when the app went into the background. Saved audio is kept. Tap Save to continue.');
-    return;
-  }
-  if (document.visibilityState === 'visible') {
-    setTimeout(() => BufferManager.restorePersistedJob(), 250);
+  if (document.hidden) {
+    if (BufferManager.isActive || BufferManager.paused) _persistCacheJob(BufferManager);
+  } else if (document.visibilityState === 'visible') {
+    if (BufferManager.isActive && !BufferManager.paused) {
+      BufferManager.updateUI();
+      if (BufferManager.mode !== 'Permanent' && BufferManager.activeWorkers === 0) {
+        BufferManager._scheduleLoop(BufferManager._generation);
+      }
+    } else {
+      setTimeout(() => BufferManager.restorePersistedJob(), 250);
+    }
   }
 });
 
@@ -1808,7 +1736,7 @@ async function _persistCurrentStoryChapters() {
 }
 
 async function _continueCaching(mode) {
-  if (document.hidden) return;
+  if (document.hidden && mode !== 'Permanent') return;
   // Record (and persist) the decision BEFORE any reload so it is never lost.
   _markCacheDecisionMade();
   // Persist chapters BEFORE the isolation reload so resume restores from cache
@@ -1825,10 +1753,11 @@ async function _continueCaching(mode) {
     return;
   }
   ui.closeCachePanel();
-  if (document.hidden) return;
   BufferManager.start(mode);
   ui.companion('virtue_explaining');
-  ui.say('Saving narration. Keep Pocket Reader open while it prepares the audio.', 5000);
+  ui.say(mode === 'Permanent'
+    ? 'Saving narration. If your browser suspends Pocket Reader, saving resumes when you return.'
+    : 'Preparing narration. Keep Pocket Reader open until it is ready.', 5000);
 }
 
 async function _ensureCachingStory(storyRef) {
@@ -1908,10 +1837,10 @@ window.startCaching = async function(mode, storyRef = null) {
 setTimeout(() => { _resumeFastNarrationCache().catch((error) => console.error('[PocketTTS] Could not resume fast narration:', error)); }, 0);
 
 window._toggleCachePause = function() {
-  if (BufferManager.isActive) {
-    BufferManager.pause();
-  } else if (BufferManager.paused) {
+  if (BufferManager.paused) {
     BufferManager.resume();
+  } else if (BufferManager.isActive) {
+    BufferManager.pause();
   }
 };
 

@@ -3470,7 +3470,7 @@ let activeGenerationIsPriority = false;
 let preemptedJobId = null;
 let backendReloadInFlight = false;
 async function processGenerationQueue() {
-  if (isGenerating || generationQueue.length === 0) return;
+  if (isGenerating || backendReloadInFlight || generationQueue.length === 0) return;
   // Playback first. Ordering only decides between jobs that have not started;
   // enqueueGeneration handles the one already running.
   const next = generationQueue.findIndex((job) => job.isPriority);
@@ -3709,7 +3709,7 @@ async function startGeneration(text, voiceName, jobId, opts, isPriority = false)
         throw new Error('WebGPU produced invalid or silent audio.');
       }
     } catch (backendError) {
-      if (currentBackend !== 'webgpu') throw backendError;
+      if (cancelRequested || currentBackend !== 'webgpu') throw backendError;
       allChunks.length = 0;
       await fallbackToWasm(backendError?.message || String(backendError));
       pipelineTelemetry = await runGenerationPipeline(voiceName, chunks, chunkMeta, allChunks, {
@@ -3728,6 +3728,8 @@ async function startGeneration(text, voiceName, jobId, opts, isPriority = false)
       // buffer manager would store it as the whole thing. Throw it away and ask
       // for the paragraph again later.
       settleWithError(POCKET_YIELDED_TO_PLAYBACK);
+    } else if (cancelRequested) {
+      settleWithError('Generation was cancelled.');
     } else if (allChunks.length > 0) {
       const totalLength = allChunks.reduce((acc, c) => acc + c.length, 0);
       const combined = new Float32Array(totalLength);
@@ -3737,8 +3739,6 @@ async function startGeneration(text, voiceName, jobId, opts, isPriority = false)
         offset += c.length;
       }
       settleWithAudio(combined, pipelineTelemetry);
-    } else if (cancelRequested) {
-      settleWithError('Generation was cancelled.');
     } else {
       // The pipeline ran to completion but every chunk was skipped -- the usual
       // cause is text that tokenizes to nothing (a scene break like "* * *", a
@@ -3806,7 +3806,7 @@ async function startGeneration(text, voiceName, jobId, opts, isPriority = false)
     // the cap instead of sitting on every emotion the paragraph happened to use.
     evictExcessConditionedVoices(currentVoiceName);
     postMessage({ type: "status", status: "Finished", state: "idle" });
-    setTimeout(processGenerationQueue, 0); // Sequentially trigger the next task
+    queueMicrotask(processGenerationQueue);
   }
 }
 

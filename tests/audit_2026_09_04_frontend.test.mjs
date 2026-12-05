@@ -57,6 +57,6 @@ test('only Content-Length may size the download buffer', async () => {
 
 test('Pocket can retry quality failures with a fresh render', async () => {
   const audio = await read('public/assets/js/audio_core.js');
-  assert.match(audio, /const allowQualityRetry = qualityRetryNeeded && canResetSharedEngine\(\)/);
+  assert.match(audio, /const allowQualityRetry = qualityRetryNeeded && \(cache \|\| canResetSharedEngine\(\)\)/);
   assert.match(audio, /if \(allowQualityRetry\)/);
 });

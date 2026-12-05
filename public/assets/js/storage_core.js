@@ -601,7 +601,7 @@ export async function evictOldAudioChunks(db, options = {}) {
         const cursor = e.target.result;
         if (cursor) {
           if (!cursor.value.isPermanent) {
-            const bytes = cursor.value.blob?.size || 0;
+            const bytes = cursor.value.blob?.size ?? cursor.value.audioBytes?.byteLength ?? 0;
             tempBytes += bytes;
             tempChunks.push({ key: cursor.key, timestamp: cursor.value.timestamp || 0, bytes });
           }
@@ -641,10 +641,9 @@ function _putAudioChunk(db, key, record) {
     try {
       const tx = db.transaction('audio_chunks', 'readwrite');
       const store = tx.objectStore('audio_chunks');
-      store.put(record, key);
+      const request = store.put(record, key);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('Audio cache write was aborted.'));
+      tx.onabort = () => reject(tx.error || request.error || new Error('Audio cache write was aborted.'));
     } catch (err) {
       reject(err);
     }
@@ -679,6 +678,25 @@ export function paragraphFingerprint(text) {
 // Not published on window: it is exported for the modules that key cache reads
 // and writes on it, and the alias had no callers.
 
+let _storeAudioAsBytes = false;
+
+async function _writeAudioChunk(db, key, record) {
+  if (!_storeAudioAsBytes) {
+    try {
+      return await _putAudioChunk(db, key, record);
+    } catch (error) {
+      if (!/preparing Blob\/File data/i.test(error?.message || '')) throw error;
+      _storeAudioAsBytes = true;
+    }
+  }
+  const { blob, ...metadata } = record;
+  return _putAudioChunk(db, key, {
+    ...metadata,
+    audioBytes: await blob.arrayBuffer(),
+    audioType: blob.type,
+  });
+}
+
 export async function saveAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, audioBlob, isPermanent = false, text = null) {
   if (!(audioBlob instanceof Blob) || audioBlob.size < 100) {
     throw new Error('Refusing to cache an invalid audio blob.');
@@ -701,7 +719,7 @@ export async function saveAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice
   const fingerprint = text == null ? '' : paragraphFingerprint(text);
   if (fingerprint) record.textHash = fingerprint;
   try {
-    return await _putAudioChunk(db, key, record);
+    return await _writeAudioChunk(db, key, record);
   } catch (err) {
     if (err && err.name === 'QuotaExceededError') {
       // Free space and retry once before surfacing the quota event — on iOS a
@@ -709,7 +727,7 @@ export async function saveAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice
       // usually recovers without interrupting playback.
       try {
         await evictOldAudioChunks(db, { aggressive: true });
-        return await _putAudioChunk(db, key, record);
+        return await _writeAudioChunk(db, key, record);
       } catch (retryErr) {
         document.dispatchEvent(new CustomEvent('pr:quota-exceeded', { detail: { source: 'audio_chunks' } }));
         throw retryErr;
@@ -736,7 +754,7 @@ async function deleteAudioChunk(key) {
   });
 }
 
-export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null) {
+export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null, { pin = false } = {}) {
   // Never reject: any storage failure (e.g. iOS private mode, DB blocked) is
   // treated as a cache miss so playback falls through to live synthesis instead
   // of pausing on every paragraph.
@@ -749,7 +767,7 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
   const expected = text == null ? '' : paragraphFingerprint(text);
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction('audio_chunks', 'readonly');
+      const tx = db.transaction('audio_chunks', pin ? 'readwrite' : 'readonly');
       const store = tx.objectStore('audio_chunks');
       const key = getAudioKey(storyTitle, chapIdx, paraIdx, engine, voice);
       const req = store.get(key);
@@ -764,7 +782,16 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
           resolve(null);
           return;
         }
-        resolve(found.blob || null);
+        const blob = found.blob || (found.audioBytes instanceof ArrayBuffer
+          ? new Blob([found.audioBytes], { type: found.audioType })
+          : null);
+        if (pin && blob && !found.isPermanent) {
+          tx.oncomplete = () => resolve(blob);
+          tx.onerror = tx.onabort = () => resolve(null);
+          store.put({ ...found, isPermanent: true, storyRef: storyTitle, timestamp: Date.now() }, key);
+          return;
+        }
+        resolve(blob);
       };
       req.onerror = () => resolve(null);
     } catch (e) {
@@ -836,7 +863,7 @@ export async function getOfflineStoryUsage() {
       const record = cursor.value || {};
       const story = record.storyRef || 'Unknown story';
       const item = totals.get(story) || { bytes: 0, chunks: 0, permanentChunks: 0 };
-      item.bytes += Number(record.blob?.size) || 0;
+      item.bytes += record.blob?.size ?? record.audioBytes?.byteLength ?? 0;
       item.chunks += 1;
       if (record.isPermanent) item.permanentChunks += 1;
       totals.set(story, item);

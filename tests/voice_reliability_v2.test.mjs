@@ -29,8 +29,8 @@ test('a preempted cache render reaches the cache loop as a yield', async () => {
   const attempt = slice(audio, 'async function _generatePocketAttempt(', '\n}\n');
   const attemptCatch = attempt.slice(attempt.lastIndexOf('} catch (err) {'));
   assert.ok(
-    attemptCatch.indexOf('if (_isNarrationYield(err)) throw err;') >= 0
-      && attemptCatch.indexOf('if (_isNarrationYield(err)) throw err;') < attemptCatch.indexOf('fatal: true'),
+    attemptCatch.indexOf('if (signal?.aborted || _isNarrationYield(err)) throw err;') >= 0
+      && attemptCatch.indexOf('if (signal?.aborted || _isNarrationYield(err)) throw err;') < attemptCatch.indexOf('fatal: true'),
     'the attempt must rethrow a yield before building a fatal quality result',
   );
 
@@ -215,10 +215,10 @@ test('a neutral fallback file does not lock emotion when the position is known',
   assert.equal(routes.length, 2, 'both generators route with the position');
   // Every caller passes the position it already built for the plan lookup.
   assert.match(audio, /await window\.generateChunk\(text, cleanVoice, \{ storyTitle: title, chapIdx: c, paraIdx: p \}\);/);
-  assert.match(audio, /await window\.generateChunk\(text, cleanVoice, \{ storyTitle: title, chapIdx, paraIdx \}\);/);
-  assert.match(audio, /\}, \{ storyTitle: title, chapIdx, paraIdx \}\)\r?\n/);
+  assert.match(audio, /await window\.generateChunk\(text, cleanVoice, request\);/);
+  assert.match(audio, /const request = \{ storyTitle: title, chapIdx, paraIdx, signal,/);
   const buffer = await read('public/assets/js/buffer_manager.js');
-  assert.match(buffer, /await window\.generateChunk\(task\.text, routedVoice,\s*\n\s*\{ storyTitle: task\.storyTitle, chapIdx: task\.chapIdx, paraIdx: task\.paraIdx \}\);/);
+  assert.match(buffer, /await window\.generateChunk\(task\.text, routedVoice, \{\s*storyTitle: task\.storyTitle, chapIdx: task\.chapIdx, paraIdx: task\.paraIdx,/);
 });
 
 test('the pitch baseline is kept per voice and delivery emotion', async () => {

@@ -1,4 +1,4 @@
-import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v71';
+import { getAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v76';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -816,13 +816,9 @@ function _resolvePocketRoute(engine, voice, text, ctx = null) {
   return { engine, voiceId, baseVoice, emotion, emotionInfo };
 }
 
-function _isPocketThroughputCache() {
-  return window._pocketThroughputCache === true;
-}
-
 function _buildPocketProsodyOpts(selectedVoice, overrides = {}) {
   const s = window.userProfile?.settings || {};
-  const throughput       = _isPocketThroughputCache() || overrides.throughputMode === true;
+  const throughput       = overrides.throughputMode === true;
   const expressive       = window.isPocketExpressiveProsodyEnabled?.() ?? (s.expressiveProsody !== false);
   // Punctuation-pause splitting is opt-in. The previous default-ON behavior
   // shattered paragraphs into many tiny chunks and dominated mobile cache time.
@@ -1101,17 +1097,15 @@ let _pocketWorkEpoch = 0;
 const _narrationWorkBudget = createNarrationWorkBudget();
 
 function _canRunPocketWork(epoch = _pocketWorkEpoch) {
-  return epoch === _pocketWorkEpoch && (!document.hidden || window.isPlaying);
+  return epoch === _pocketWorkEpoch && (
+    !document.hidden || window.isPlaying || window.BufferManager?.canContinueInBackground?.() === true
+  );
 }
 
 function _stopPocketNarrationWork() {
   _pocketWorkEpoch++;
   cancelNarrationRunway();
   if (!window.isPlaying) stopBgKeepAlive();
-  if (_runway?.preparing) {
-    _runway = { ..._runway, preparing: false };
-    ui.runway(_runway);
-  }
   if (_engineReadyResolve) {
     _engineReadyResolve();
     _engineReadyResolve = null;
@@ -1198,6 +1192,7 @@ const _pocketBackendRuntime = {
 window._pocketBackendRuntime = _pocketBackendRuntime;
 
 async function _recommendedPocketCacheWorkers(plan = _pocketBackendRuntime) {
+  if (document.hidden) return 1;
   let battery = null;
   if (window._pocketThroughputCache === true && typeof navigator.getBattery === 'function') {
     try {
@@ -1584,7 +1579,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // A fixed absolute, versioned URL is essential for installed PWAs: a
         // timestamp cache-buster misses the app-shell cache and a relative URL
         // resolves consistently from every static-app route.
-        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v157', document.baseURI).href;
+        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v159', document.baseURI).href;
         const worker = new Worker(workerScript, { type: 'module' });
         const workerObj = { id: i, worker: worker, activeTasks: 0, ready: false };
         ttsWorkers.push(workerObj);
@@ -2326,6 +2321,7 @@ export function releaseAudioSession() {
   window.isPlaying = false;
   _clearBackgroundPlaybackCheck();
   _cancelDeviceSpeech();
+  _cancelLivePlaybackRequest();
   if (!window.BufferManager?.isActive && (document.hidden || window._pocketActiveSynthesis > 0)) {
     _stopPocketNarrationWork();
   }
@@ -2424,7 +2420,10 @@ document.addEventListener('visibilitychange', () => {
     } else {
       stopBgKeepAlive();
       const runway = _runway?.preparing ? { key: _runway.key, target: _runway.target } : null;
-      if (!window.BufferManager?.isActive && (runway || neuralState === 'loading' || window._pocketActiveSynthesis > 0)) {
+      if (runway && window.BufferManager?.canContinueInBackground?.()) {
+        cancelNarrationRunway();
+        _interruptedRunway = runway;
+      } else if (!window.BufferManager?.isActive && (runway || neuralState === 'loading' || window._pocketActiveSynthesis > 0)) {
         _stopPocketNarrationWork();
         _interruptedRunway = runway;
       }
@@ -3062,9 +3061,6 @@ async function _resetPocketEngineForBackend() {
     await _pocketResetPromise;
   }
 }
-// The buffer_manager.js caching circuit breaker recovers from repeated
-// consecutive failures by calling this — it must be reachable from window
-// since buffer_manager runs in its own module scope.
 window._resetPocketEngineForBackend = _resetPocketEngineForBackend;
 
 // Prepare the bounded two-worker pool immediately before a cache job. If live
@@ -3598,6 +3594,8 @@ function _selectReadyPocketWorker() {
 }
 
 async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, handlers = {}) {
+  const { signal, priority = false, cache = false } = handlers;
+  signal?.throwIfAborted();
   const id = ttsMsgId++;
   let endWork;
   const pending = new Promise((resolve, reject) => {
@@ -3609,14 +3607,14 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
     id,
     text,
     voice: workerVoice,
-    isPriority: !!window._playPriority,
+    isPriority: priority,
     opts,
   });
 
   // Foreground zombie-worker detection stays fast while still scaling
   // adaptively for longer paragraphs on mobile WASM so long multi-sentence
   // paragraphs (80–140s on phone CPUs) are not prematurely killed by a static ceiling.
-  // Recheck visibility on every poll so a render that loses the foreground has a shorter deadline.
+  // Check visibility on each poll; an explicit save uses its adaptive render deadline.
   const FOREGROUND_TIMEOUT_MS = 60000;
   const BACKGROUND_TIMEOUT_MS = 25000;
   const QUEUED_TIMEOUT_MS = 600000;
@@ -3630,9 +3628,14 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
     FOREGROUND_TIMEOUT_MS,
     Math.min(240000, Math.round(_estAudioSec * (_isMobile ? 3600 : 2200)) + 30000)
   );
-  const currentTimeoutMs = () => (typeof document !== 'undefined' && document.hidden)
+  const currentTimeoutMs = () => document.hidden && !cache
     ? BACKGROUND_TIMEOUT_MS : adaptiveForegroundMs;
+  const cancel = () => {
+    try { workerObj.worker.postMessage({ type: 'cancel_generation', id }); } catch (_) {}
+    ttsQueue[id]?.reject(signal.reason);
+  };
   let timerObj = null;
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
     return await Promise.race([
       pending,
@@ -3664,7 +3667,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
         };
         const budgetMs = () => (started
           ? currentTimeoutMs()
-          : (document.hidden ? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS));
+          : (document.hidden && !cache ? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS));
         const check = () => {
           const now = Date.now();
           const sinceLastTick = now - lastTick;
@@ -3673,7 +3676,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
           // loop itself was suspended (OS/tab freeze), not that the worker is
           // slow — adjust start time so suspended time is not counted against
           // the budget.
-          if (!document.hidden && sinceLastTick > POLL_MS + 10000) {
+          if (sinceLastTick > POLL_MS + 10000) {
             console.log('[Timeout] System sleep or background suspension detected. Rescheduling worker timeout.');
             start += (sinceLastTick - POLL_MS);
             timerObj = setTimeout(check, POLL_MS);
@@ -3694,6 +3697,7 @@ async function _runPocketWorkerGeneration(workerObj, text, workerVoice, opts, ha
       }),
     ]);
   } finally {
+    signal?.removeEventListener('abort', cancel);
     endWork?.();
     if (timerObj) clearTimeout(timerObj);
     delete ttsQueue[id];
@@ -3718,23 +3722,29 @@ function _recordPocketTtsCalibrationFromTelemetry(telemetry) {
 async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, handlers = {}) {
   const epoch = _pocketWorkEpoch;
   let workerVoice = route.voiceId;
+  const { signal, urgent, cache } = handlers;
   try {
+    signal?.throwIfAborted();
     if (route.engine === 'pocket') {
       workerVoice = await ensurePocketVoiceLoaded(route.voiceId);
+      signal?.throwIfAborted();
       await _ensurePocketBackendOptimizedForVoice(workerVoice);
     }
     // Select after all asynchronous voice/backend preparation. If two cache
     // loops arrive together, the first dispatch increments activeTasks before
     // the second selects, so work is actually distributed across the pool.
-    while (_canRunPocketWork(epoch)) {
+    while (!urgent && _canRunPocketWork(epoch)) {
       const wait = _narrationWorkBudget.delay();
       if (!wait) break;
       await new Promise((resolve) => setTimeout(resolve, wait));
+      signal?.throwIfAborted();
     }
+    signal?.throwIfAborted();
     if (!_canRunPocketWork(epoch)) throw new Error('Pocket work stopped');
     const opts = _buildPocketProsodyOpts(workerVoice, {
       paragraphEmotion: route.emotion,
       retryLevel,
+      throughputMode: cache === true,
     });
     if (handlers.onSegment) opts.streamSegments = true;
     const dispatchWorker = workerObj || _selectReadyPocketWorker();
@@ -3761,7 +3771,7 @@ async function _generatePocketAttempt(workerObj, text, route, retryLevel = 0, ha
     // the reader reached it, and fed the drift guard a failure that never
     // happened. It must reach the cache loop as the error it is, so the
     // existing yield requeue (its own counter) handles it.
-    if (_isNarrationYield(err)) throw err;
+    if (signal?.aborted || _isNarrationYield(err)) throw err;
     return {
       result: null,
       quality: { ok: false, fatal: true, retryable: true, reasons: [err?.message || String(err)], stats: { durationSec: 0, rms: 0, peak: 0 } },
@@ -3848,13 +3858,15 @@ async function _maybeRecyclePocketEngine() {
 
 // Live generator with one quality-guard retry around Pocket output.
 window.generateChunk = async function(text, voice, ctx = null) {
-  if (!text || text.trim() === '') return null;
+  const { signal, cache = false, cacheAttempt = 0 } = ctx || {};
+  if (!text || text.trim() === '' || signal?.aborted) return null;
   window._lastPocketQualityFailure = null;
   _cancelWorkerIdleRelease();
   const engine = _resolveActiveEngine();
   if (!_isNeuralEngine(engine)) return null;
 
   const ready = await _loadPocketEngine();
+  if (signal?.aborted) return null;
   if (!ready || ttsWorkers.length === 0) {
     console.warn('Neural engine unavailable - skipping generation.');
     return null;
@@ -3872,6 +3884,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
   //    long story the reload churn dominates caching time. Recycle far less
   //    often (every 60); the WebGPU EP doesn't show the same WASM-state drift.
   await _maybeRecyclePocketEngine();
+  if (signal?.aborted) return null;
 
   window._pocketActiveSynthesis = (window._pocketActiveSynthesis || 0) + 1;
   const epoch = _pocketWorkEpoch;
@@ -3881,25 +3894,23 @@ window.generateChunk = async function(text, voice, ctx = null) {
   try {
     const _t0 = performance.now();
     const route = _resolvePocketRoute(engine, voice, text, ctx);
-    const first = await _generatePocketAttempt(null, text, route, 0);
-    if (!_canRunPocketWork(epoch)) return null;
+    const firstLevel = cache ? Math.max(0, Number(cacheAttempt) || 0) * 2 : 0;
+    const first = await _generatePocketAttempt(null, text, route, firstLevel, ctx || {});
+    if (signal?.aborted || !_canRunPocketWork(epoch)) return null;
     let accepted = first;
     let retryUsed = false;
     let keptBestEffort = false;
 
-    // Background caching skips the full re-render retry: a second pass doubles
-    // wall time on phones. Empty/fatal still fails the paragraph so the loop
-    // can resurface the error instead of storing silence.
     const qualityRetryNeeded = shouldRetryPocketQuality(first.quality);
-    const allowQualityRetry = qualityRetryNeeded && canResetSharedEngine();
+    const allowQualityRetry = qualityRetryNeeded && (cache || canResetSharedEngine());
     if (allowQualityRetry) {
       // Re-render once with clean worker state at lower temperature.
-      const throughputRetry = _isPocketThroughputCache();
+      const throughputRetry = cache;
       _logPocketQuality('WARN', throughputRetry
         ? `Pocket synth quality guard retrying failed cache paragraph`
         : `Pocket synth quality guard retrying with clean worker session`, first, { retryUsed: false });
       const isTimeoutFailure = (first.quality?.reasons || []).some((r) => /timeout/i.test(String(r || '')));
-      if (!throughputRetry || isTimeoutFailure) {
+      if (canResetSharedEngine() && (!throughputRetry || isTimeoutFailure)) {
         window._pocketParagraphCount = 0;
         try {
           await _resetPocketEngineForBackend();
@@ -3924,8 +3935,10 @@ window.generateChunk = async function(text, voice, ctx = null) {
       // instead of dropping content: a slightly artifacted paragraph is
       // recoverable by ear, a missing one is not.
       const attempts = [first];
-      for (let level = 1; level <= POCKET_MAX_QUALITY_RETRIES; level++) {
-        const attempt = await _generatePocketAttempt(null, text, retryRoute, level);
+      const retryCount = cache ? 1 : POCKET_MAX_QUALITY_RETRIES;
+      for (let level = 1; level <= retryCount; level++) {
+        const attempt = await _generatePocketAttempt(null, text, retryRoute, firstLevel + level, ctx || {});
+        if (signal?.aborted || !_canRunPocketWork(epoch)) return null;
         attempts.push(attempt);
         retryUsed = true;
         if (!attempt.quality.fatal) break;
@@ -3959,14 +3972,12 @@ window.generateChunk = async function(text, voice, ctx = null) {
         };
         // Only a render with no audio at all is unusable. Anything else is
         // played: the story stays complete.
-        if (!best.result?.audio?.length) return null;
+        if (cache || !best.result?.audio?.length) return null;
         accepted = best;
         keptBestEffort = true;
       }
     } else if (first.quality.fatal) {
-      const reason = _isPocketThroughputCache()
-        ? 'no retry in throughput mode'
-        : 'shared engine is serving another synthesis';
+      const reason = 'shared engine is serving another synthesis';
       _logPocketQuality('ERROR', `Pocket synth quality guard rejected paragraph (${reason})`, first, { retryUsed: false });
       if (_isProsodyArtifact(first)) _recordProsodyOutcome(false);
       window._lastPocketQualityFailure = {
@@ -3989,7 +4000,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
       emotion: accepted.route.emotion,
       temperature: accepted.opts?.temperature,
       retryUsed,
-      throughputMode: _isPocketThroughputCache(),
+      throughputMode: cache,
       engine: _resolveActiveEngine(),
       cacheVersion: POCKET_NARRATION_CACHE_VERSION,
       artifactGuardVersion: POCKET_ARTIFACT_GUARD_VERSION,
@@ -4026,6 +4037,7 @@ window.generateChunk = async function(text, voice, ctx = null) {
   } catch (e) {
     // Pass a yield through untouched: no engine reset (nothing is wrong with
     // the engine), no null (the caller would read that as a failed paragraph).
+    if (signal?.aborted) return null;
     if (_isNarrationYield(e)) throw e;
     console.error('Pocket worker inference failed:', e);
     if (canResetSharedEngine()) {
@@ -4042,12 +4054,13 @@ window.generateChunk = async function(text, voice, ctx = null) {
 };
 
 window.generateChunkStream = async function(text, voice, onSegment, ctx = null) {
-  if (!text || text.trim() === '' || typeof onSegment !== 'function') return null;
+  const signal = ctx?.signal;
+  if (!text || text.trim() === '' || typeof onSegment !== 'function' || signal?.aborted) return null;
   _cancelWorkerIdleRelease();
   const engine = _resolveActiveEngine();
   if (!_isNeuralEngine(engine)) return null;
   const ready = await _loadPocketEngine();
-  if (!ready || ttsWorkers.length === 0) return null;
+  if (!ready || ttsWorkers.length === 0 || signal?.aborted) return null;
 
   window._pocketActiveSynthesis = (window._pocketActiveSynthesis || 0) + 1;
   window.setExperienceSuppressed?.(true, 'pocket-synthesis');
@@ -4055,7 +4068,7 @@ window.generateChunkStream = async function(text, voice, onSegment, ctx = null) 
   try {
     const startedAt = performance.now();
     const route = _resolvePocketRoute(engine, voice, text, ctx);
-    const attempt = await _generatePocketAttempt(null, text, route, 0, { onSegment });
+    const attempt = await _generatePocketAttempt(null, text, route, 0, { ...ctx, onSegment });
     if (attempt.quality.fatal || !attempt.result?.audio?.length) {
       _logPocketQuality('ERROR', 'Pocket streamed synthesis failed quality validation', attempt, { streamed: true });
       return null;
@@ -4079,6 +4092,7 @@ window.generateChunkStream = async function(text, voice, onSegment, ctx = null) 
     window.Diagnostics?.log('INFO', 'Pocket streamed WAV encoded', { wavEncodingMs: Math.round(performance.now() - wavStartedAt), bytes: wav.size });
     return wav;
   } catch (error) {
+    if (signal?.aborted) return null;
     console.error('Pocket streamed inference failed:', error);
     return null;
   } finally {
@@ -4252,7 +4266,7 @@ function _suspendIdleAudioContext() {
   Promise.resolve(_audioCtx.suspend()).catch(() => {});
 }
 
-async function _createPocketPcmStream(onEnded) {
+async function _createPocketPcmStream(onEnded, signal) {
   if (!_audioCtx) _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (!_audioCtx.audioWorklet) throw new Error('AudioWorklet is unavailable.');
   if (!_pocketWorkletModulePromise) {
@@ -4260,6 +4274,7 @@ async function _createPocketPcmStream(onEnded) {
   }
   await _pocketWorkletModulePromise;
   if (_audioCtx.state === 'suspended') await _audioCtx.resume();
+  signal?.throwIfAborted();
 
   const node = new AudioWorkletNode(_audioCtx, 'pocket-pcm-stream', { outputChannelCount: [2] });
   const stream = {
@@ -4540,7 +4555,7 @@ window._ensurePlaybackLookahead = _ensurePlaybackLookahead;
 // topped up. The model's load progress and this count are what the UI shows
 // until then.
 //
-// Renders here carry playback priority (_playPriority), so they preempt a
+// Renders here carry playback priority, so they preempt a
 // background cache job: that job walks the story from the first paragraph and
 // would otherwise reach a reader at chapter 5 last.
 export const NARRATION_START_RUNWAY = 10;
@@ -4619,11 +4634,15 @@ window.getNarrationRunway = () => {
 // same position: a call while one is running for it just returns that run.
 let _runwayPromise = null;
 let _runwayPromiseKey = null;
+let _runwayController = null;
 export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {}) {
   const ctx = _runwayContext();
   if (!ctx || document.hidden) return Promise.resolve(null);
   const wanted = `${ctx.key}::${target}`;
   if (_runwayPromise && _runwayPromiseKey === wanted) return _runwayPromise;
+  _runwayController?.abort();
+  const controller = new AbortController();
+  _runwayController = controller;
   const gen = ++_runwayGen;
   _runwayPromiseKey = wanted;
   _runwayPromise = (async () => {
@@ -4639,16 +4658,13 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
         if (stale()) return _runway;
         if (!cached) {
           const cleanVoice = resolveVoiceWithSentiment(ctx.engine, ctx.voice, slot.text, { storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p });
-          window._playPriority = true;
-          let blob = null;
-          try {
-            if (ctx.engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
-            blob = await window.generateChunk(slot.text, cleanVoice, { storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p });
-          } finally {
-            window._playPriority = false;
-          }
+          if (ctx.engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
           if (stale()) return _runway;
-          if (!(blob instanceof Blob) || blob.size < 100) {
+          const blob = await window.generateChunk(slot.text, cleanVoice, {
+            storyTitle: ctx.title, chapIdx: slot.c, paraIdx: slot.p, priority: true, signal: controller.signal,
+          });
+          if (stale()) return _runway;
+          if (!(blob instanceof Blob) || blob.size < 100 || blob.pocketBestEffort) {
             return _publishRunway(ctx, { ready, target: need, preparing: false, error: 'The voice could not render this paragraph.' });
           }
           const cacheVoice = cleanVoice + _prosodyCacheTag(ctx.engine);
@@ -4664,20 +4680,24 @@ export function prepareNarrationRunway({ target = NARRATION_START_RUNWAY } = {})
       window.Diagnostics?.log?.('WARN', 'Starting runway failed', { error: error?.message || String(error) });
       return _publishRunway(ctx, { ready, target: need, preparing: false, error: error?.message || String(error) });
     } finally {
-      if (!stale()) { _runwayPromise = null; _runwayPromiseKey = null; }
+      if (!stale()) { _runwayPromise = null; _runwayPromiseKey = null; _runwayController = null; }
     }
   })();
   return _runwayPromise;
 }
 window.prepareNarrationRunway = prepareNarrationRunway;
 
-// A new story, seek or voice makes the old runway irrelevant; its in-flight
-// render finishes (it cannot be cancelled) but nothing more is queued for it.
 export function cancelNarrationRunway() {
   _interruptedRunway = null;
   _runwayGen += 1;
+  _runwayController?.abort();
+  _runwayController = null;
   _runwayPromise = null;
   _runwayPromiseKey = null;
+  if (_runway?.preparing) {
+    _runway = { ..._runway, preparing: false };
+    ui.runway(_runway);
+  }
 }
 window.cancelNarrationRunway = cancelNarrationRunway;
 
@@ -4689,7 +4709,22 @@ function _resumeForegroundRunway() {
   }
 }
 
+let _livePlaybackRequest = null;
+
+function _cancelLivePlaybackRequest() {
+  _livePlaybackRequest?.abort();
+  _livePlaybackRequest = null;
+  if (window._pocketLiveSynthActive) _setPlayBtnLoading(false);
+  window._playPriority = false;
+  window._pocketLiveSynthActive = false;
+}
+
 async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
+  _cancelLivePlaybackRequest();
+  const controller = new AbortController();
+  _livePlaybackRequest = controller;
+  const { signal } = controller;
+  const request = { storyTitle: title, chapIdx, paraIdx, signal, priority: true, urgent: true };
   const engine = _resolveActiveEngine();
   const storyRef = window.currentStory?.storyKey || window.getStoryStableKey?.(window.currentStory) || title;
   // Pass the chunk position so the deterministic chapter emotion plan is used;
@@ -4719,6 +4754,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
       if (audioBlob) break;
     }
   }
+  if (signal.aborted) return;
   if (!(audioBlob instanceof Blob) || audioBlob.size < 100) audioBlob = null;
   let streamedPlayback = false;
 
@@ -4734,25 +4770,34 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     let stream = null;
     try {
       if (engine === 'pocket') await _ensurePocketBackendOptimizedForVoice(cleanVoice);
+      if (signal.aborted) return;
       if (engine === 'pocket' && !_preferDirectMobileMediaPlayback()) {
         try {
           stream = await _createPocketPcmStream(() => {
-            if (window.isPlaying) _handleParagraphEnd();
-          });
+            if (window.isPlaying && !signal.aborted) _handleParagraphEnd();
+          }, signal);
         } catch (streamError) {
+          if (signal.aborted) return;
           window.Diagnostics?.log('WARN', 'Pocket streaming unavailable; using full-paragraph playback', { error: streamError?.message || String(streamError) });
         }
       }
+      if (signal.aborted) {
+        stream?.stop();
+        if (_activePocketStream === stream) _activePocketStream = null;
+        return;
+      }
       audioBlob = stream
         ? await window.generateChunkStream(text, cleanVoice, (segment) => {
+            if (signal.aborted) return;
             const playbackStarted = stream.enqueue(segment);
             if (!streamedPlayback && playbackStarted) {
               streamedPlayback = true;
               if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
               window.Diagnostics?.log('INFO', 'Pocket first streamed audio available', { firstSegmentMs: segment.firstSegmentMs });
             }
-          }, { storyTitle: title, chapIdx, paraIdx })
-        : await window.generateChunk(text, cleanVoice, { storyTitle: title, chapIdx, paraIdx });
+          }, request)
+        : await window.generateChunk(text, cleanVoice, request);
+      if (signal.aborted) return;
       if (stream) {
         if (audioBlob && stream.segments > 0) {
           stream.end();
@@ -4771,15 +4816,18 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
           streamedPlayback = false;
           if (!audioBlob && window.isPlaying) {
             window.Diagnostics?.log('WARN', 'Streamed paragraph was rejected; rendering it whole instead', { chapIdx, paraIdx });
-            audioBlob = await window.generateChunk(text, cleanVoice, { storyTitle: title, chapIdx, paraIdx });
+            audioBlob = await window.generateChunk(text, cleanVoice, request);
           }
         }
       }
     } finally {
-      window._playPriority = false;
-      window._pocketLiveSynthActive = false;
-      if (typeof _setPlayBtnLoading === 'function') _setPlayBtnLoading(false);
+      if (_livePlaybackRequest === controller) {
+        window._playPriority = false;
+        window._pocketLiveSynthActive = false;
+        _setPlayBtnLoading(false);
+      }
     }
+    if (signal.aborted) return;
     if (window.isPlaying) { _updatePlayButton(true); }
 
     if (!window.isPlaying) {
@@ -4884,7 +4932,9 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     if (_audioCtx && _audioCtx.state === 'suspended') {
       try { await _audioCtx.resume(); } catch (e) {}
     }
+    if (signal.aborted) return;
     await window.currentAudio.play();
+    if (signal.aborted) return;
     _lockNote('played');
     _lockNote(_wasStaged ? 'staged' : _cacheHit ? 'fromStorage' : 'synthesized');
     // Resolve the next paragraph now, while this one is playing and the tab
@@ -4905,6 +4955,7 @@ async function _playGeneratedAudio(text, title, chapIdx, paraIdx, voice) {
     // an uncached paragraph. Fire-and-forget; it yields at once if not safe.
     if (window.isPlaying) _ensurePlaybackLookahead();
   } catch (playError) {
+    if (signal.aborted) return;
     console.warn('Autoplay blocked:', playError);
     _lockNote('playRefused');
     pausePlayback();
@@ -4971,6 +5022,7 @@ async function _playWebSpeech(text) {
 
 export function pausePlayback() {
   window.isPlaying = false;
+  _cancelLivePlaybackRequest();
   _clearBackgroundPlaybackCheck();
   _updatePlayButton(false);
   if (typeof window._setControlsLocked === 'function') window._setControlsLocked(false);
@@ -5018,6 +5070,7 @@ async function _resumePausedPocketAudio() {
 // old clip — without this each jump leaks one ObjectURL. Also nulls WebSpeech
 // utterances so _playWebSpeech speaks the new text instead of resuming the old.
 function _releaseCurrentAudio() {
+  _cancelLivePlaybackRequest();
   _cancelDeviceSpeech();
   // Any manual jump invalidates the preloaded next paragraph. The key check in
   // _takePreloadedParagraph would already refuse a stale entry, so this is about

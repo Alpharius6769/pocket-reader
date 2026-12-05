@@ -20,7 +20,7 @@ const audio = await readFile(new URL('../public/assets/js/audio_core.js', import
 
 test('the engine is recorded as a field, not only in the prose', () => {
   // So a report can be filtered by engine without inferring it from a voice id.
-  const telemetry = audio.slice(audio.indexOf('throughputMode: _isPocketThroughputCache(),'));
+  const telemetry = audio.slice(audio.indexOf('throughputMode: cache,'));
   assert.match(telemetry.slice(0, 300), /engine: _resolveActiveEngine\(\),/);
   const guard = audio.slice(audio.indexOf('function _logPocketQuality'), audio.indexOf('function _logPocketQuality') + 700);
   assert.match(guard, /engine: _resolveActiveEngine\(\),/);

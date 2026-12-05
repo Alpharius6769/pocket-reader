@@ -44,7 +44,7 @@ test('a job that has not started can only time out as a dead worker', async () =
   // sized to something else. A short cache job queued behind a long playback
   // render used to time out without running -- and the timeout's retry path
   // resets the engine, tearing down the render it was waiting on.
-  assert.match(audio, /const budgetMs = \(\) => \(started\s*\n\s*\? currentTimeoutMs\(\)\s*\n\s*: \(document\.hidden \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS\)\);/);
+  assert.match(audio, /const budgetMs = \(\) => \(started\s*\n\s*\? currentTimeoutMs\(\)\s*\n\s*: \(document\.hidden && !cache \? BACKGROUND_TIMEOUT_MS : QUEUED_TIMEOUT_MS\)\);/);
   assert.match(audio, /const timeoutMs = budgetMs\(\);/);
   assert.match(audio, /timerObj = setTimeout\(check, Math\.min\(POLL_MS, budgetMs\(\)\)\);/);
   assert.ok(!/const timeoutMs = currentTimeoutMs\(\);/.test(audio), 'the check must use the start-aware budget');

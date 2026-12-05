@@ -116,10 +116,10 @@ test('a failed cache render gets varied quality retries, never identical reruns'
   // The retry takes a RE-RESOLVED route: the reload between the two attempts
   // starts whatever engine is active now, and replaying the first attempt's
   // route sent a Kitten voice to a freshly built Pocket worker.
-  assert.match(generate, /_generatePocketAttempt\(null,\s*text,\s*retryRoute,\s*level\)/);
+  assert.match(generate, /_generatePocketAttempt\(null,\s*text,\s*retryRoute,\s*firstLevel \+ level, ctx \|\| \{\}\)/);
   assert.match(generate, /const retryEngine = _resolveActiveEngine\(\);/);
   assert.match(generate, /_lastPocketQualityFailure/);
-  assert.match(buffer, /qualityFailure\?\.text === task\.text/);
-  assert.match(buffer, /task\.failCount = 3/);
+  assert.match(buffer, /cacheAttempt: task\.failCount \|\| 0/);
+  assert.match(buffer, /task\.failCount >= 3/);
 });
 

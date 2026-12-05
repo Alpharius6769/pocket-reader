@@ -269,7 +269,7 @@ test('audio chunks are fingerprinted so segmentation changes cannot desync playb
   const reads = [...audio.matchAll(/getAudioChunk\([^)]*\)/g)].map((m) => m[0]);
   assert.ok(reads.length >= 3, 'expected multiple audio cache reads in audio_core');
   for (const call of reads) assert.match(call, /,\s*text\)/, `read misses the text argument: ${call}`);
-  assert.match(buffer, /getAudioChunk\([^)]*routedVoice \+ tag, task\.text\)/);
+  assert.match(buffer, /getAudioChunk\([^)]*routedVoice \+ tag, task\.text, \{ pin: this\.mode === 'Permanent' \}\)/);
   assert.match(buffer, /saveAudioChunk\([^)]*this\.mode === 'Permanent', task\.text\)/);
 });
 

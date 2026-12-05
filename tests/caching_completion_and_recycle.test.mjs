@@ -53,7 +53,7 @@ test('the Pocket worker prefers a priority job and preempts a cache render', asy
   // manager would store a fragment as the whole paragraph.
   assert.match(
     worker,
-    /if \(preemptedJobId != null && preemptedJobId === activeGenerationJobId\) \{[\s\S]*?settleWithError\(POCKET_YIELDED_TO_PLAYBACK\);\s*\n\s*\} else if \(allChunks\.length > 0\)/,
+    /if \(preemptedJobId != null && preemptedJobId === activeGenerationJobId\) \{[\s\S]*?settleWithError\(POCKET_YIELDED_TO_PLAYBACK\);\s*\} else if \(cancelRequested\) \{\s*settleWithError\('Generation was cancelled\.'\);\s*\} else if \(allChunks\.length > 0\)/,
   );
 });
 

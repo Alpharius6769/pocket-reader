@@ -96,7 +96,7 @@ test('a voice that resolved to a fallback asset is memoised under the requested 
   assert.ok((source.match(/_resetPocketVoiceRegistry\(\)/g) || []).length >= 5);
 });
 
-test('the cache loop honors delays and stops dispatching when hidden', async () => {
+test('the cache loop honors delays and checks background eligibility', async () => {
   const source = await read('public/assets/js/buffer_manager.js');
   const scheduler = source.slice(
     source.indexOf('_scheduleLoop(gen, delay = 0)'),
@@ -107,7 +107,7 @@ test('the cache loop honors delays and stops dispatching when hidden', async () 
   // (notably the 1500ms post-failure pause) on any unfocused window.
   assert.doesNotMatch(scheduler, /hasFocus/);
   assert.match(scheduler, /setTimeout\(\(\) => this\._loop\(gen\), delay\)/);
-  assert.match(source, /async _loop\(gen\) \{\s*if \(document\.hidden/);
+  assert.match(source, /async _loop\(gen\) \{\s*if \(gen !== this\._generation\) return;\s*if \(document\.hidden[\s\S]*?!this\.canContinueInBackground\(\)/);
 });
 
 test('loadStory clears the active-abort slot only when it still owns it', async () => {

@@ -221,7 +221,7 @@ test('a fatally-flagged paragraph is retried several times, cooling each pass', 
   // until they stopped catching real artifacts.
   const retries = Number(source.match(/const POCKET_MAX_QUALITY_RETRIES = (\d+)/)?.[1]);
   assert.ok(retries >= 2, `expected multiple retries, got ${retries}`);
-  assert.match(source, /for \(let level = 1; level <= POCKET_MAX_QUALITY_RETRIES; level\+\+\)/);
+  assert.match(source, /const retryCount = cache \? 1 : POCKET_MAX_QUALITY_RETRIES;\s*for \(let level = 1; level <= retryCount; level\+\+\)/);
 
   // Each attempt must differ from the last in BOTH noise and temperature,
   // otherwise a retry just re-rolls the same odds on the same take.
@@ -243,7 +243,7 @@ test('when every attempt fails the least-bad render is kept, not dropped', () =>
     source.indexOf('} else if (first.quality.fatal) {'),
   );
   assert.ok(block.length > 0, 'the best-effort branch must still be findable');
-  assert.match(block, /if \(!best\.result\?\.audio\?\.length\) return null;/);
+  assert.match(block, /if \(cache \|\| !best\.result\?\.audio\?\.length\) return null;/);
   assert.match(block, /accepted = best;/);
   assert.match(block, /keptBestEffort: true/);
 });
