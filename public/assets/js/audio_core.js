@@ -1,4 +1,4 @@
-import { getStoryAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v83';
+import { getStoryAudioChunk, saveAudioChunk } from './storage_core.js?v=storage-v85';
 import {
   PRONUNCIATION_RULESET_VERSION,
   DEFAULT_POCKET_TEMPERATURE_PRESET,
@@ -279,8 +279,8 @@ function _emotionFromAssetVoice(voice) {
   return match ? match[1] : null;
 }
 
-function _emotionMode() {
-  const raw = window.currentStory?.narrationPreset?.emotion || window.userProfile?.settings?.voiceEmotionMode || 'balanced';
+function _emotionMode(story = window.currentStory) {
+  const raw = story?.narrationPreset?.emotion || window.userProfile?.settings?.voiceEmotionMode || 'balanced';
   // 'full' is the TIER name (POCKET_PROSODY_TIERS); 'expressive' is the MODE
   // name. The story-preset dialog offered the tier name, so every story saved
   // with "Full" fell through to balanced here. The dialog now offers the mode
@@ -589,9 +589,8 @@ function _pronunciationOverrideHash() {
   return _hashCachePart(JSON.stringify(_normalizePronunciationOverridesForTts()));
 }
 
-function _pocketTemperaturePresetName() {
+function _pocketTemperaturePresetName(mode = _emotionMode()) {
   const s = window.userProfile?.settings || {};
-  const mode = _emotionMode();
   const requested = ['stable', 'balanced', 'expressive'].includes(s.pocketTemperaturePreset)
     ? s.pocketTemperaturePreset
     : DEFAULT_POCKET_TEMPERATURE_PRESET;
@@ -874,19 +873,18 @@ function _buildPocketProsodyOpts(selectedVoice, overrides = {}) {
 // existing Pocket caches with all features off keep their keys and still hit.
 // The tag never reaches the worker or voice resolution; it is purely
 // a storage key suffix.
-function _prosodyCacheTag(engine, throughputOverride = null, runtime = _pocketBackendRuntime, prosodyTier = null) {
+function _prosodyCacheTag(engine, throughputOverride = null, runtime = _pocketBackendRuntime, prosodyTier = null, mode = _emotionMode()) {
   if (engine !== 'pocket') return '';
   const s = window.userProfile?.settings || {};
   const wordsMode = s.chunkMode === 'words';
-  const tuning = _pocketTuningConfig();
   const parts = [
     POCKET_NARRATION_CACHE_VERSION,
     POCKET_CHUNKING_VERSION,
     PRONUNCIATION_RULESET_VERSION,
     s.expressiveProsody !== false ? 'ex' : 'nex',
-    `m${_emotionMode()}`,
-    `tp${_pocketTemperaturePresetName()}`,
-    `lsd${tuning.lsdSteps}`,
+    `m${mode}`,
+    `tp${_pocketTemperaturePresetName(mode)}`,
+    `lsd${DEFAULT_LSD_STEPS}`,
     (s.pausePunctuation === true ? 'pp' : 'np'),
     s.pauseTags !== false ? 'pt' : 'nt',
     'tok120',
@@ -922,13 +920,44 @@ window._prosodyCacheTag = _prosodyCacheTag;
 // Cache-key tags. Cache and live now share one render (same token cap, pause,
 // seed, LSD), so there is a single current tag. The throughputOverride
 // argument is kept so older callers do not throw; it no longer changes the key.
-function _prosodyCacheTagVariants(engine) {
+function _prosodyCacheTagVariants(engine, story = window.currentStory) {
   if (engine !== 'pocket') return [''];
-  if (_pocketBackendRuntime.mimiPrecision) return [_prosodyCacheTag(engine)];
+  const mode = _emotionMode(story);
+  const tier = mode === _emotionMode() ? _effectiveProsodyTier() : _prosodyDrift.effectiveTier(mode);
+  if (_pocketBackendRuntime.mimiPrecision) return [_prosodyCacheTag(engine, null, _pocketBackendRuntime, tier, mode)];
   const runtime = { ..._pocketBackendRuntime, mimiPrecision: _pocketFullQuality() ? 'fp16' : 'int8' };
-  return ['block4', 'frame'].map((decodePath) => _prosodyCacheTag(engine, null, { ...runtime, decodePath }));
+  return ['block4', 'frame'].map((decodePath) => _prosodyCacheTag(engine, null, { ...runtime, decodePath }, tier, mode));
 }
 window._prosodyCacheTagVariants = _prosodyCacheTagVariants;
+
+window.getOfflineNarrationKeys = function getOfflineNarrationKeys(story) {
+  const voice = _normalizeVoice('pocket', story?.narrationPreset?.voice);
+  const asset = window.resolvePocketAssetVoiceId(voice, 'neutral');
+  return _prosodyCacheTagVariants('pocket', story).map((tag) => asset + tag);
+};
+
+window.verifyOfflineNarration = async function verifyOfflineNarration(story, voices) {
+  const ref = story.storyKey || window.getStoryStableKey(story);
+  const chapters = await window._loadStoryChapters(ref, story);
+  if (!chapters?.length) return false;
+  let verified = 0;
+  for (const [c, chapter] of chapters.entries()) {
+    for (const [p, raw] of chapter.paragraphs.entries()) {
+      const text = raw.trim();
+      if (!text || isMetaParagraph(text, story.title, chapter.title, story.author)) continue;
+      let found = false;
+      for (const voice of voices) {
+        if (await getStoryAudioChunk(ref, story.title, c, p, 'pocket', voice, text, { permanentOnly: true })) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+      verified++;
+    }
+  }
+  return verified > 0;
+};
 
 window.getPocketTtsRuntimeConfig = function getPocketTtsRuntimeConfig() {
   const s = window.userProfile?.settings || {};
@@ -1580,7 +1609,7 @@ async function _loadPocketEngineOnce(options = {}) {
         // A fixed absolute, versioned URL is essential for installed PWAs: a
         // timestamp cache-buster misses the app-shell cache and a relative URL
         // resolves consistently from every static-app route.
-        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v161', document.baseURI).href;
+        const workerScript = new URL('assets/js/pocket_worker.js?v=pocket-worker-v163', document.baseURI).href;
         const worker = new Worker(workerScript, { type: 'module' });
         const workerObj = { id: i, worker: worker, activeTasks: 0, ready: false };
         ttsWorkers.push(workerObj);
@@ -3172,11 +3201,10 @@ window.applyPocketBackendPreference = async function applyPocketBackendPreferenc
 window.clearPocketGpuAssets = async function clearPocketGpuAssets() {
   clearPocketCalibrations(localStorage);
   _pocketCalibration = null;
-  if ('caches' in window) {
-    const names = await caches.keys();
-    await Promise.all(names.filter((name) => /pocket.*(?:model|webgpu|onnx)/i.test(name)).map((name) => caches.delete(name)));
-  }
   await _resetPocketEngineForBackend();
+  if ('caches' in window) {
+    await caches.delete('pocket-onnx-models-v1');
+  }
   return true;
 };
 

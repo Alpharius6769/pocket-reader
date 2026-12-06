@@ -60,10 +60,10 @@ Two constraints keep this working:
 | File | Role |
 |---|---|
 | `public/assets/js/hmofa_catalog_core.js` | Vendored upstream `src/catalog.js`. Do not hand-edit. |
-| `public/assets/js/hmofa_masterlist.js` | Catalog loading, filter state, and all rendering. |
+| `web/src/lib/core/bridge.real.ts` | Loads the published catalog and maps its records to the app. |
 | `public/assets/js/hmofa_community.js` | Shared ratings, click tracking, and weekly trending via `catalog-api`. |
 | `public/assets/js/hmofa_preferences.js` | Filters, blacklist, saved lists, and profile sync. |
-| `#hmofa-view` in `public/index.html` | Toolbar, facet rail, results grid, pagination. |
+| `web/src/lib/discover/Catalog.svelte` | Catalog search, filters, and results in Discover. |
 
 ### The vendored data layer
 

@@ -999,14 +999,30 @@ window.toggleStorySubscription = async function(storyRef) {
 window.checkSubscribedStoryUpdates = async function() {
   if (document.hidden || window.BufferManager?.isActive || window.isPlaying) return;
   const subscribed = (window.userProfile?.library || [])
-    .filter((story) => story.updateSubscribed && _isAo3WorkUrl(story.sourceUrl || story.url) && !story.workComplete)
+    .filter((story) => story.updateSubscribed && _isAo3WorkUrl(story.sourceUrl || story.url)
+      && (!story.workComplete || Number(story.totalChapters || 0) < Number(story.publishedChapters || 0)))
     .slice(0, 3);
   for (const story of subscribed) {
     await window.checkStoryUpdate(story.storyKey || getStoryStableKey(story), story.sourceUrl || story.url, null, { silent: true });
   }
 };
 
+const storyUpdateChecks = new Map();
 window.checkStoryUpdate = async function(storyRef, url, btnElement = null, options = {}) {
+  const entry = findLibraryStoryByRef(storyRef);
+  if (!entry) return;
+  const key = entry.storyKey || getStoryStableKey(entry);
+  if (storyUpdateChecks.has(key)) return storyUpdateChecks.get(key);
+  const check = _checkStoryUpdate(entry, key, url, btnElement, options);
+  storyUpdateChecks.set(key, check);
+  try {
+    return await check;
+  } finally {
+    storyUpdateChecks.delete(key);
+  }
+};
+
+async function _checkStoryUpdate(entry, storageRef, url, btnElement, options) {
   const silent = Boolean(options.silent);
   const announce = (message, duration) => {
     if (!silent && window.virtueSpeak) window.virtueSpeak(message, duration);
@@ -1015,10 +1031,7 @@ window.checkStoryUpdate = async function(storyRef, url, btnElement = null, optio
     if (!silent && typeof window.triggerVirtue === 'function') window.triggerVirtue(asset);
   };
   const lib = (window.userProfile && window.userProfile.library) || [];
-  const entry = findLibraryStoryByRef(storyRef, lib);
-  if (!entry) return;
   const title = entry.title;
-  const storageRef = entry.storyKey || getStoryStableKey(entry);
 
   if (!url || !/^https?:\/\//i.test(url)) {
     announce("This story has no source link to check. Use Open File to add a newer version manually.", 6000);
@@ -1047,123 +1060,106 @@ window.checkStoryUpdate = async function(storyRef, url, btnElement = null, optio
 
   try {
     let stored = (await window._loadStoryChapters(storageRef, entry)) || [];
-    if (!stored.length && storageRef !== title) {
+    if (!stored.length && storageRef !== title && lib.filter((story) => story.title === title).length === 1) {
       stored = (await window._loadStoryChapters(title, entry)) || [];
-      if (stored.length) window._saveStoryChapters?.(storageRef, stored, entry).catch(() => {});
     }
+
     let aoCount = null;
-    if (/archiveofourown\.org\/works\/\d+/i.test(url)) {
+    if (_isAo3WorkUrl(url)) {
       try {
         const r = await fetch(`${window.HF_API_BASE}/api/ao3/chapter_count?url=${encodeURIComponent(url)}`);
         if (r.ok) {
-          const j = await r.json();
-          if (typeof j.count === 'number') {
-            aoCount = j.count;
-            entry.publishedChapters = j.count;
-            entry.declaredChapters = typeof j.total === 'number' ? j.total : null;
-        entry.workComplete = entry.declaredChapters !== null && j.count >= entry.declaredChapters;
+          const info = await r.json();
+          if (typeof info.count === 'number') {
+            aoCount = info.count;
+            entry.publishedChapters = info.count;
+            entry.declaredChapters = typeof info.total === 'number' ? info.total : null;
+            entry.workComplete = entry.declaredChapters !== null && info.count >= entry.declaredChapters;
             _saveStoryUpdateState(entry);
           }
         }
-      } catch (e) { }
+      } catch (_) {}
     }
 
-    const baselineCount = stored.length
-      || entry.totalChapters
-      || ((window.currentStory && window.currentStory.title === title
-           && Array.isArray(window.currentStory.chapters)) ? window.currentStory.chapters.length : 0);
-
-    if (aoCount !== null && baselineCount > 0 && aoCount <= baselineCount) {
-      stage('virtue_thinking');
-      announce("I checked, but there are no new chapters yet. You're all caught up!", 5000);
-      return;
+    if (aoCount !== null && stored.length && aoCount <= stored.length) {
+      announce("There are no new chapters yet. You're all caught up!", 5000);
+      return { added: 0 };
     }
 
-    if (aoCount !== null && baselineCount === 0) {
-      entry.totalChapters = aoCount;
-      if (typeof window.saveLocalData === 'function') window.saveLocalData();
-      stage('virtue_thinking');
-      announce("I double-checked the source. No new chapters found.", 5000);
-      return;
-    }
-
-    const fresh = await window._silentFetchStoryChapters(url);
-    if (!fresh || !fresh.length) {
-      stage('virtue_thinking');
-      announce("Couldn't reach the source to check for updates. Try again in a little while.", 5000);
-      return;
-    }
-    let realFresh = (aoCount !== null && fresh.length > aoCount) ? fresh.slice(0, aoCount) : fresh;
-    realFresh = window.normalizeStoryChapters?.(realFresh, entry) || realFresh;
-
-    if (baselineCount === 0) {
-      await window._saveStoryChapters(storageRef, realFresh, entry);
-      entry.totalChapters = realFresh.length;
-      if (typeof window.saveLocalData === 'function') window.saveLocalData();
-      if (window.currentStory && window.currentStory.title === title) {
-        window.currentStory.chapters = realFresh;
-        if (typeof window._buildReaderProgressIndex === 'function') window._buildReaderProgressIndex(window.currentStory);
-        if (typeof window.renderChaptersTab === 'function') window.renderChaptersTab();
-        if (typeof window.updateReaderUIText === 'function') window.updateReaderUIText();
-      }
-      if (typeof window.renderLibrary === 'function') window.renderLibrary(true);
-      stage('virtue_thinking');
-      announce("Library refreshed - no new chapters to add right now.", 4500);
-      return;
-    }
-
-    if (realFresh.length <= baselineCount) {
-      try {
-        const freshDirect = await window._silentFetchStoryChapters(url, true);
-        if (freshDirect && freshDirect.length > baselineCount) {
-          realFresh = window.normalizeStoryChapters?.(freshDirect, entry) || freshDirect;
-        } else {
-          stage('virtue_thinking');
-          announce("I double checked the source. No new chapters found yet.", 4500);
-          return;
-        }
-      } catch (_) {
-        stage('virtue_thinking');
-        announce("I double checked the source. No new chapters found yet.", 4500);
-        return;
+    const normalize = (result) => window.normalizeStoryChapters(result?.chapters || [], entry);
+    let fresh = await window._silentFetchStoryChapters(url, _isAo3WorkUrl(url)).catch(() => null);
+    let chapters = normalize(fresh);
+    if (_isAo3WorkUrl(url) && (!chapters.length || (aoCount !== null && chapters.length < aoCount))) {
+      const archive = await window._silentFetchStoryChapters(url).catch(() => null);
+      const archiveChapters = normalize(archive);
+      if (archiveChapters.length > chapters.length) {
+        fresh = { ...fresh, ...archive };
+        chapters = archiveChapters;
       }
     }
+    if (!chapters.length || (aoCount !== null && chapters.length < aoCount && chapters.length <= stored.length)) {
+      throw new Error("Couldn't download the latest chapters. Please try again.");
+    }
 
-    const base = stored.length ? stored : realFresh.slice(0, baselineCount);
-    const merged = window.mergeStoryChapters?.(base, realFresh, entry)
-      || base.concat(realFresh.slice(base.length));
-    const added = Math.max(0, merged.length - base.length);
-    if (!added) {
-      announce("I checked the latest copy. There are no new chapters yet.", 4500);
-      return;
+    const previouslySaved = stored.length || Number(entry.totalChapters || 0);
+    const merged = window.mergeStoryChapters(stored, chapters, entry);
+    const added = Math.max(0, merged.length - previouslySaved);
+    const changed = window.storyChaptersDiffer(stored, merged);
+    if (changed) {
+      if (!window.userProfile?.library?.includes(entry)) return { added: 0 };
+      await window._saveStoryChapters(storageRef, merged, entry);
+      entry.totalChapters = merged.length;
+      entry.paragraphCounts = merged.map((chapter) => chapter.paragraphs.length);
+      entry.isFinished = false;
+      entry.isCached = false;
+      entry.audioCached = false;
+      window.stampStorySyncField?.(entry, 'progress');
     }
-    await window._saveStoryChapters(storageRef, merged, entry);
-    if (entry.title && entry.title !== storageRef) {
-      window._saveStoryChapters(entry.title, merged, entry).catch(() => {});
-    }
-    if (entry.url && entry.url !== storageRef) {
-      window._saveStoryChapters(entry.url, merged, entry).catch(() => {});
-    }
-    entry.workComplete = Number(entry.declaredChapters || 0) > 0
-      && Number(entry.publishedChapters || 0) >= Number(entry.declaredChapters);
-    entry.totalChapters = merged.length;
+
+    const tags = fresh.tags ?? fresh.additional_tags ?? fresh.genres;
+    if (Array.isArray(tags)) entry.tags = tags;
+    if (Array.isArray(fresh.fandoms)) entry.fandoms = fresh.fandoms;
     entry.publishedChapters = Math.max(Number(entry.publishedChapters || 0), merged.length);
+    const open = window.currentStory;
+    const isOpen = open && (open.storyKey || getStoryStableKey(open)) === storageRef;
+    if (added && !isOpen) {
+      entry.newChaptersAvailable = true;
+      entry.newChapterCount = (Number(entry.newChapterCount) || 0) + added;
+    }
     _saveStoryUpdateState(entry);
-    if (typeof window.renderLibrary === 'function') window.renderLibrary(true);
-    if (window.currentStory && (window.currentStory.title === title || window.currentStory.storyKey === storageRef)) {
-      window.currentStory.chapters = merged;
-      window.currentStory.totalChapters = merged.length;
-      if (typeof window._buildReaderProgressIndex === 'function') window._buildReaderProgressIndex(window.currentStory);
+    if (isOpen && changed) {
+      const job = window.BufferManager;
+      if (job?.sessionStoryRefs?.has(storageRef) && (job.isActive || job.paused)) job.stop({ quiet: true });
+      window.cancelNarrationRunway?.();
+      window._discardParagraphPreload?.();
+      Object.assign(open, {
+        chapters: merged,
+        totalChapters: merged.length,
+        publishedChapters: entry.publishedChapters,
+        tags: entry.tags,
+        fandoms: entry.fandoms,
+        isFinished: false,
+        isCached: false,
+        audioCached: false,
+      });
+      if (typeof window._buildReaderProgressIndex === 'function') window._buildReaderProgressIndex(open);
       else window._readerParaOffsets = null;
       if (typeof window.renderChaptersTab === 'function') window.renderChaptersTab();
       if (typeof window.updateReaderUIText === 'function') window.updateReaderUIText();
     }
-    stage('virtue_holding_bubble_happy_no_paws');
-    announce(`Found ${added} new chapter${added > 1 ? 's' : ''}! Re-cache to narrate the new part - your existing audio is kept.`, 7000);
-  } catch (e) {
-    console.error('Story update check failed:', e);
+    if (typeof window.renderLibrary === 'function') window.renderLibrary(true);
+    if (added) {
+      stage('virtue_holding_bubble_happy_no_paws');
+      announce(`Found ${added} new chapter${added > 1 ? 's' : ''}! Your existing narration is kept.`, 7000);
+    } else {
+      announce("No new chapters yet.", 4500);
+    }
+    return { added, refreshed: changed };
+  } catch (error) {
+    console.warn('Story update check failed:', error);
     stage('virtue_annoyed_bubble');
-    announce("Update check failed - try again later or use a different source.", 5000);
+    announce("Couldn't download the latest chapters. Please try again.", 5000);
+    return { added: 0, failed: true };
   } finally {
     if (btnElement) {
       btnElement.innerHTML = originalBtnHtml;
@@ -1176,7 +1172,7 @@ window.checkStoryUpdate = async function(storyRef, url, btnElement = null, optio
       card.style.transform = 'none';
     }
   }
-};
+}
 
 // options.confirm === false: the caller already asked (the v2 UI shows its own
 // sheet), so the blocking native confirm() must not ask again.

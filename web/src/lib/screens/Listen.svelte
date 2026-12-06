@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { deviceNoun } from '../layout';
   import Flame from '@lucide/svelte/icons/flame';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Compass from '@lucide/svelte/icons/compass';
@@ -110,7 +109,7 @@
     <section class="empty card">
       {#if $settings?.companion !== 'none'}<Virtue mood="waving" height={220} />{/if}
       <h2>Your shelf is empty</h2>
-      <p class="muted">Find something on Discover, or bring your own file. Everything stays on this {$deviceNoun}.</p>
+      <p class="muted">Find something in Discover, or upload a file to import it.</p>
       <div class="empty-cta">
         <button class="btn btn-primary" type="button" onclick={() => setTab('discover')}><Compass size={18} /> Find a story</button>
         <button

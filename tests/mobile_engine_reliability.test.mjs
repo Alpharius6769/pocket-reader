@@ -268,7 +268,7 @@ test('audio chunks are fingerprinted so segmentation changes cannot desync playb
   // Every read and write site must pass the paragraph text.
   const reads = [...audio.matchAll(/getStoryAudioChunk\([^)]*\)/g)].map((m) => m[0]);
   assert.ok(reads.length >= 3, 'expected multiple audio cache reads in audio_core');
-  for (const call of reads) assert.match(call, /,\s*text\)/, `read misses the text argument: ${call}`);
+  for (const call of reads) assert.match(call, /,\s*text(?:,|\))/, `read misses the text argument: ${call}`);
   assert.match(buffer, /getStoryAudioChunk\([^)]*routedVoice \+ tag, task\.text, \{ pin: this\.mode === 'Permanent' \}\)/);
   assert.match(buffer, /saveAudioChunk\([^)]*this\.mode === 'Permanent', task\.text\)/);
 });
@@ -526,51 +526,24 @@ test('cached model reads preallocate instead of calling arrayBuffer blindly', as
   assert.match(worker, /readCachedModelBuffer\(canonicalModelCacheKey\(urls\[0\]\), expectedBytes\)/);
 });
 
-// iPhone 13 reported "unsupported / .onnx protobuf": the browser validates
-// fixed-width SIMD but not relaxed, and .ort was gated on the relaxed probe
-// alone, so the device lost the custom runtime AND the model format that skips
-// protobuf parsing at session creation.
-test('a fixed-SIMD device can reach the custom runtime and .ort models', async () => {
+test('fixed-SIMD-only devices use the published stock WASM runtime', async () => {
   const worker = await read('public/assets/js/pocket_worker.js');
-  assert.match(worker, /const FIXED_SIMD_PROBE = new Uint8Array\(\[/);
-  assert.match(worker, /function supportsFixedSimd\(\)/);
-  assert.match(worker, /name: 'simd-minimal-ort',/);
-  assert.match(worker, /if \(preferMinimalOrt && supportsFixedSimd\(\)\) \{/);
-
-  // The .ort gate is the wider probe now.
-  assert.match(worker, /&& \(supportsRelaxedSimd\(\) \|\| supportsFixedSimd\(\)\);/);
-
-  // Fail-safe: stock ORT has no .ort loader, so if the runtime resolves to
-  // anything but a custom build the format must revert to .onnx BEFORE model
-  // filenames are chosen, or the load fails outright instead of just costing more.
-  assert.match(worker, /if \(selectedBackend === 'wasm' && useOrtFormatWasm && !flavorSupportsOrtFormat\(ortWasmRuntimeFlavor\)\) \{/);
-  const correctIdx = worker.indexOf('useOrtFormatWasm = false;');
-  const descriptorIdx = worker.indexOf('const modelDescriptors = currentBackend');
-  assert.ok(correctIdx > 0 && correctIdx < descriptorIdx,
-    'the format correction must run before model filenames are resolved');
-
-  // The plain-SIMD candidate sits between relaxed and stock.
+  assert.match(worker, /&& supportsRelaxedSimd\(\);/);
+  assert.doesNotMatch(worker, /name: 'simd-minimal-ort'|1\.27\.0-simd-minimal/);
   const list = worker.slice(worker.indexOf('async function loadWasmOrtRuntime('),
                             worker.indexOf("name: 'legacy-jsep'"));
-  assert.ok(list.indexOf("'relaxed-simd-minimal-ort'") < list.indexOf("'simd-minimal-ort'"),
-    'relaxed must still be preferred when available');
-  assert.ok(list.indexOf("'simd-minimal-ort'") < list.indexOf("'stock-wasm-only'"),
-    'the custom SIMD build must be tried before falling back to stock');
+  assert.ok(list.indexOf("'relaxed-simd-minimal-ort'") < list.indexOf("'stock-wasm-only'"));
+  const correction = worker.indexOf('useOrtFormatWasm = false;', worker.indexOf('await loadOrt(selectedBackend'));
+  const descriptors = worker.indexOf('const modelDescriptors = currentBackend');
+  assert.ok(correction > 0 && correction < descriptors);
 });
 
-// Verified by binary inspection 2026-08-22: stock ort-wasm-simd-threaded.wasm
-// carries the ORTM identifier, "ORT format model", the "Invalid ORT format
-// model" parser error and fbs:: symbols -- the same ORT-format markers as the
-// custom build. Gating .ort on a custom runtime stranded the iPhone 13 on
-// .onnx protobuf for no reason, since it fails the relaxed probe.
 test('.ort stays limited to the runtimes it was measured against', async () => {
   const worker = await read('public/assets/js/pocket_worker.js');
   const fn = worker.slice(worker.indexOf('function flavorSupportsOrtFormat(flavor)'),
                           worker.indexOf('async function probeOrtRuntimeFiles'));
   assert.ok(fn.length > 0, 'gate function not found');
-  for (const allowed of ['relaxed-simd-minimal-ort', 'simd-minimal-ort']) {
-    assert.ok(fn.includes(`'${allowed}'`), `${allowed} must be allowed to use .ort`);
-  }
+  assert.ok(fn.includes("\'relaxed-simd-minimal-ort\'"));
   // Stock was allowed on static analysis alone and the device regressed while
   // that was live. It stays out until measured on hardware.
   assert.ok(!fn.includes("'stock-wasm-only'"),

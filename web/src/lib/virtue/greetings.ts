@@ -42,15 +42,20 @@ const knownGreetings = new Set(HOME_GREETINGS);
 export function createGreetingCycle() {
   let remaining: string[] = [];
   let last: string | null = null;
-  try {
-    const saved = JSON.parse(localStorage.getItem(GREETING_KEY) ?? 'null');
-    if (Array.isArray(saved?.remaining)) {
-      remaining = [...new Set<string>(saved.remaining.filter((line: string) => knownGreetings.has(line)))];
-    }
-    if (knownGreetings.has(saved?.last)) last = saved.last;
-  } catch {}
+  let lastSeen: string | null = null;
 
   return () => {
+    try {
+      const raw = localStorage.getItem(GREETING_KEY);
+      if (raw && raw !== lastSeen) {
+        const saved = JSON.parse(raw);
+        if (Array.isArray(saved?.remaining)) {
+          remaining = [...new Set<string>(saved.remaining.filter((line: string) => knownGreetings.has(line)))];
+          last = knownGreetings.has(saved.last) ? saved.last : null;
+        }
+        lastSeen = raw;
+      }
+    } catch {}
     if (!remaining.length) {
       remaining = [...HOME_GREETINGS];
       for (let i = remaining.length - 1; i > 0; i--) {
@@ -62,7 +67,11 @@ export function createGreetingCycle() {
     }
     const line = remaining.pop() ?? DEFAULT_GREETING;
     last = line;
-    try { localStorage.setItem(GREETING_KEY, JSON.stringify({ remaining, last })); } catch {}
+    try {
+      const next = JSON.stringify({ remaining, last });
+      localStorage.setItem(GREETING_KEY, next);
+      lastSeen = next;
+    } catch {}
     return line;
   };
 }

@@ -9,10 +9,15 @@ REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ORT_TAG="${ORT_TAG:-v1.27.0}"
 JOBS="${JOBS:-14}"
 BUILD_ROOT="${BUILD_ROOT:-/opt/pocket-ort-simd}"
-SOURCE_DIR="${BUILD_ROOT}/onnxruntime"
+SOURCE_DIR="${ORT_SRC_DIR:-${BUILD_ROOT}/onnxruntime}"
 WINDOWS_OUTPUT="${WINDOWS_OUTPUT:-${REPO_ROOT}/ort-simd-build/onnxruntime/1.27.0-simd-minimal}"
 LOG_DIR="${WINDOWS_OUTPUT}/build-evidence"
 STOCK_ORT_DIST="${STOCK_ORT_DIST:-${REPO_ROOT}/pocket-webgpu-build/npm/package/dist}"
+
+if [[ ! -e "${SOURCE_DIR}/.git" && -z "${ORT_SOURCE_URL:-}" ]]; then
+  echo "Set ORT_SRC_DIR to an ONNX Runtime checkout or ORT_SOURCE_URL to a trusted source for ${ORT_TAG}." >&2
+  exit 1
+fi
 
 mkdir -p "${BUILD_ROOT}" "${WINDOWS_OUTPUT}" "${LOG_DIR}"
 exec > >(tee -a "${LOG_DIR}/build.log") 2>&1
@@ -28,13 +33,13 @@ apt-get install -y --no-install-recommends \
   build-essential ca-certificates cmake curl git ninja-build nodejs npm \
   python3 python3-pip python3-venv wabt
 
-if [[ ! -d "${SOURCE_DIR}/.git" ]]; then
+if [[ ! -e "${SOURCE_DIR}/.git" ]]; then
   git clone \
     --branch "${ORT_TAG}" \
     --depth 1 \
     --recurse-submodules \
     --shallow-submodules \
-    https://github.com/microsoft/onnxruntime.git \
+    "${ORT_SOURCE_URL}" \
     "${SOURCE_DIR}"
 else
   echo "Reusing existing source checkout at ${SOURCE_DIR}"

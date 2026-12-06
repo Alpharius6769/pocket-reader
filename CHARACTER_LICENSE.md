@@ -14,17 +14,8 @@ The following works are proprietary and are not open source:
 
 - The Virtue character, including her name, visual design, species portrayal,
   identity, personality, dialogue style, lore, and worldbuilding.
-- All Virtue artwork, including current WebP sprites such as
-  `virtue_waving.webp`, `virtue_annoyed.webp`, `virtue_thinking.webp`,
-  `virtue_happy_no_paws.webp`, `virtue_happy_holding_bubble.webp`,
-  `virtue_kneeling.webp`, `virtue_story_loading.webp`,
-  `virtue_achievement.webp`, `virtue_smile.webp`, `virtue_wink.webp`,
-  `virtue_changed_settings.webp`, `virtue_favorite.webp`,
-  `virtue_highscore.webp`, `virtue_lowscore.webp`, `virtue_point.webp`,
-  `virtue_talking.webp`, and future Virtue artwork.
-- Virtue dialogue, lore, and character-defining content in the application
-  source, including `web/src/lib/virtue/sprites.ts`, or any future
-  character-data file.
+- Virtue artwork, including the character sprites and illustrations.
+- Virtue dialogue, lore, and other character content.
 - The "Alpharius' Pocket Reader" name, logo, icon, visual identity, and
   related branding.
 
@@ -82,4 +73,4 @@ Forking, cloning, downloading, caching, or viewing this repository does not
 grant any license to Virtue or Pocket Reader branding. Neither the application
 code nor the character and brand are available for reuse; see LICENSE.
 
-Last updated: 2026-11-26
+Last updated: 2026-12-06

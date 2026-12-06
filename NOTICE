@@ -1,103 +1,16 @@
 Alpharius' Pocket Reader
-Copyright (c) 2026 Chris (Alpharius67 / Fluffarius)
+Copyright (c) 2026 Chris (Alpharius67 / Fluffarius). All rights reserved.
 
-This distribution contains multiple categories of material with different
-rights and license terms.
+Pocket Reader source code is proprietary under LICENSE. Releases published
+before 2026-07-26 retain their Apache-2.0 license.
 
-1. Pocket Reader Code - Proprietary, All Rights Reserved
+The Virtue character, artwork, dialogue, lore, and Pocket Reader branding
+are governed by CHARACTER_LICENSE.md.
 
-The application source code authored for Pocket Reader is proprietary and all
-rights are reserved. This includes the FastAPI backend, parser and scraper
-modules, Cloudflare Worker source, frontend JavaScript and TypeScript modules,
-Svelte components, CSS, HTML shell, service worker, database schema and
-migrations, Dockerfile, and related configuration files, except where another
-section of this NOTICE says otherwise.
-Maintainer-only tooling under `tools/` and `backend/tools/`, including the
-Pocket TTS voice conversion utility, is distributed with the source but is not
-runtime app code.
+Third-party software, models, voices, fonts, and icons retain their own
+licenses. Credits, license references, and descriptions of the modifications
+to Kyutai's Pocket TTS models and voice embeddings are in ATTRIBUTIONS.md.
 
-No license to use, copy, modify, redistribute, or self-host this code is
-granted. See LICENSE for the full terms.
-
-Versions published before 2026-07-26 were licensed under the Apache License,
-Version 2.0. That grant remains irrevocable for those specific versions; it does
-not extend to versions published on or after that date.
-
-2. Virtue Character, Artwork, Dialogue, and Branding - All Rights Reserved
-
-The Virtue character, her artwork, dialogue, lore, worldbuilding, and the Pocket
-Reader brand identity are proprietary creative works owned by Chris (Alpharius67
-/ Fluffarius), all rights reserved. They are governed by CHARACTER_LICENSE.md,
-which imposes restrictions beyond those in LICENSE.
-
-This includes, without limitation:
-
-- The Virtue character name, visual design, personality, dialogue style, lore,
-  and worldbuilding.
-- Virtue WebP sprites in `public/assets/img/`, including `virtue_waving.webp`,
-  `virtue_annoyed.webp`, `virtue_thinking.webp`,
-  `virtue_happy_no_paws.webp`, `virtue_happy_holding_bubble.webp`,
-  `virtue_kneeling.webp`, `virtue_story_loading.webp`,
-  `virtue_achievement.webp`, `virtue_smile.webp`, `virtue_wink.webp`,
-  `virtue_changed_settings.webp`, `virtue_favorite.webp`,
-  `virtue_highscore.webp`, `virtue_lowscore.webp`, `virtue_point.webp`, and
-  `virtue_talking.webp`.
-- Virtue dialogue and character data embedded in the application source,
-  including `web/src/lib/virtue/sprites.ts`.
-- Pocket Reader name, logo, app icon, and brand presentation.
-
-No license is granted for these works except as stated in
-CHARACTER_LICENSE.md or by prior written permission from the creator.
-
-3. Third-Party Components
-
-This project depends on third-party libraries, models, services, and icons.
-Those works retain their own licenses and terms. See ATTRIBUTIONS.md for the
-current dependency and attribution list.
-
-Notable license-sensitive items:
-
-- `pywebpush` is MPL-2.0.
-- Achievement icons from Game-Icons.net are CC-BY-3.0.
-- Pocket TTS is `kyutai/pocket-tts`, licensed CC BY 4.0 (Kyutai). Commercial
-  use and derivative works are permitted with attribution and an indication of
-  changes; the ONNX, INT8 and FP16 exports served from the asset bucket are
-  such derivatives. See ATTRIBUTIONS.md.
-- The shipped Pocket voice catalog is six Kyutai Pocket TTS ready-made voices
-  for `english_2026-10`: Alba, Mary, Eve, Charles, George, and Paul. Alba is
-  CC BY 4.0 (Alba MacKenna). The other five are CC BY 4.0 enhanced references
-  from the VCTK corpus (CSTR, University of Edinburgh) republished by Kyutai:
-  Mary (p333), Eve (p361), Charles (p254), George (p315), and Paul (p259).
-  Paul is the default. Noah has no `english_2026-10` embedding and is no
-  longer shipped; a stored setting naming Noah migrates to Paul. See
-  ATTRIBUTIONS.md.
-- REMOVED on 2026-09-04, from both the catalog and the asset bucket: the
-  Voice-Zero emotional pack (CC0 unless otherwise noted by Voice-Zero), the
-  Kyutai voices Jane and Michael, and the project-owned Rayne clone. Nothing
-  derived from them is distributed any more. ATTRIBUTIONS.md keeps their
-  entries as a record of what was once distributed.
-- Lucide interface icons are ISC licensed. Svelte, whose runtime is compiled
-  into the frontend bundle, is MIT licensed.
-- Literata frontend font is licensed under the SIL Open
-  Font License 1.1; its full license text ships with the frontend assets.
-
-4. HMOFA Anthronomicon & Masterlist
-
-The HMOFA Anthronomicon (`https://alpharius6769.github.io/hmofa-story-index/`) is
-an interactive story index authored and maintained by Chris (Alpharius67 / Fluffarius).
-Pocket Reader renders it natively from the index's published catalog JSON, using
-a vendored copy of the index's own data layer; there is no iframe embed. The
-standalone live HMOFA web app operates independently for public users.
-Individual stories remain the property of their respective authors.
-
-5. Story Content
-
-Stories fetched from third-party sites, uploaded by users, listed through the
-HMOFA masterlist / Anthronomicon, or bundled in the curated PDF library belong to their
-respective authors. Pocket Reader claims no ownership of story content.
-
-Curated PDFs bundled with the backend are included for reader convenience;
-authors retain full rights and may request removal by contacting the
-maintainer.
-
-Last updated: 2026-11-26
+The Anthronomicon catalog is maintained by Chris (Alpharius67 / Fluffarius).
+Stories distributed or displayed by Pocket Reader remain the property of
+their respective rights holders.

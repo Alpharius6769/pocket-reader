@@ -1,15 +1,15 @@
 {
   "api_core.js": {
-    "version": "search-v58",
-    "sha256": "c46db54fbf003230"
+    "version": "search-v60",
+    "sha256": "6c8c51747de41eb4"
   },
   "audio_core.js": {
-    "version": "audio-v327",
-    "sha256": "b40c2e3f001cdafe"
+    "version": "audio-v329",
+    "sha256": "63858abb8fd39ed1"
   },
   "buffer_manager.js": {
-    "version": "buffer-v184",
-    "sha256": "6a9b9c13fce0157f"
+    "version": "buffer-v186",
+    "sha256": "d0dabf6ed0e113ab"
   },
   "core_events.js": {
     "version": "core-events-v11",
@@ -36,7 +36,7 @@
     "sha256": "99b48eec0d1ae3de"
   },
   "engine_utils.js": {
-    "version": "sw-433",
+    "version": "sw-434",
     "sha256": "95bfb4bd4fb1efd6"
   },
   "hmofa_catalog_core.js": {
@@ -60,27 +60,27 @@
     "sha256": "fb49f71cf6bd84cb"
   },
   "library_manager.js": {
-    "version": "library-v137",
-    "sha256": "c4d12fd2e281f571"
+    "version": "library-v139",
+    "sha256": "0c17823c0d1e0498"
   },
   "memory_headroom_worker.js": {
     "version": "memory-probe-v1",
     "sha256": "c47615a99828dd2e"
   },
   "motion_lite.js": {
-    "version": "sw-433",
+    "version": "sw-434",
     "sha256": "e2f5de2ef85912f1"
   },
   "narration_runtime_loader.js": {
-    "version": "narration-loader-v197",
-    "sha256": "da4324fb2b1961c2"
+    "version": "narration-loader-v198",
+    "sha256": "dbab098919317b0a"
   },
   "native_app_key.js": {
     "version": "native-key-v1",
     "sha256": "f5f6c2d8666d18c0"
   },
   "ort_memory_probe_worker.js": {
-    "version": "sw-433",
+    "version": "sw-434",
     "sha256": "73b4f0dec5687477"
   },
   "pocket_backend_policy.js": {
@@ -96,23 +96,23 @@
     "sha256": "de97d3e9203f9445"
   },
   "pocket_worker.js": {
-    "version": "pocket-worker-v161",
-    "sha256": "8d65f8c4ccec4d0a"
+    "version": "pocket-worker-v163",
+    "sha256": "22e005289459cf04"
   },
   "safe_storage.js": {
     "version": "safe-storage-v1",
     "sha256": "a969697ffb428a6d"
   },
   "storage_core.js": {
-    "version": "storage-v83",
-    "sha256": "10577e1a4f9052e0"
+    "version": "storage-v85",
+    "sha256": "1385d2d37f696e46"
   },
   "tts_pronunciation_core.js": {
     "version": "pron-v39",
     "sha256": "c13cba99b640b8f7"
   },
   "sw.js": {
-    "version": "sw-433",
-    "sha256": "9038a1f992dcf2c9"
+    "version": "sw-434",
+    "sha256": "c1ff29ad0e6909e3"
   }
 }

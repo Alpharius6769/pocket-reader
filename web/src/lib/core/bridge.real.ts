@@ -61,6 +61,7 @@ const ENGINE_OVERRIDE_KEY = 'pr_narration_engine_override_v1';
 const SETUP_COMPLETE_KEY = 'pr_setup_complete';
 const SLEEP_KEY = 'pr_v2_sleep_timer';
 const PAGE_SIZE = 20;
+const VOICE_MODEL_CACHES = ['pocket-onnx-models-v1', 'pocket-voices'];
 
 /* ----------------------------------------------------------- mapping */
 
@@ -98,7 +99,7 @@ function toSummary(story: any): StorySummary {
     tags: Array.isArray(story?.tags) ? story.tags : undefined,
     rating,
     words: parseWords(story?.words ?? story?.wordCount),
-    chapterCount: Number(story?.publishedChapters || story?.totalChapters || chapters || 0),
+    chapterCount: Number(chapters || story?.totalChapters || story?.publishedChapters || 0),
     complete: story?.workComplete === true ? true : undefined,
     coverUrl: story?.coverImage || story?.cover || undefined,
   };
@@ -226,6 +227,8 @@ export class RealBridge implements CoreBridge {
   private sleepChapter: number | null = null;
   private lastCompanionBeat: string | undefined;
   private libraryTimer: ReturnType<typeof setTimeout> | null = null;
+  private offlineChecks = new WeakMap<object, { token: string; complete: boolean }>();
+  private offlineRuntimeRequested = false;
   private noticeSeq = 0;
   /** Set when the cores wait for a tap after the isolation reload (iOS). */
   private pendingGesture: (() => void) | null = null;
@@ -327,14 +330,16 @@ export class RealBridge implements CoreBridge {
     on(E.RUNWAY, () => this.emit('runway', this.getRunway()));
     on(E.CACHING, (d: any) => {
       const story = w.currentStory;
-      if (!story) return;
+      if (!story || d.mode !== 'Permanent') return;
       const storyKey = keyOf(story);
+      if (!w.BufferManager?.sessionStoryRefs?.has(storyKey) || !this.offlineJobMatchesVoice(story)) return;
       const total = Number(d.total) || 0;
       const done = Math.max(0, (Number(d.cached) || 0) - (Number(d.skipped) || 0));
-      const state: CacheState = total > 0 && done >= total ? 'complete' : d.active && !d.paused ? 'caching'
+      const state: CacheState = d.active && !d.paused ? 'caching'
         : done > 0 || d.skipped > 0 ? 'partial' : 'none';
       this.emit('caching-progress', { storyKey, state, done, total });
-      if (d.mode === 'Permanent' && !document.hidden) void w._ensurePlaybackLookahead?.({ cacheOnly: true });
+      if (total > 0 && done >= total) this.scheduleLibrary();
+      if (!document.hidden) void w._ensurePlaybackLookahead?.({ cacheOnly: true });
     });
 
     this.engine = { engine: activeEngine(), status: this.engineStatusNow(), ...(deviceVoiceActive() ? { deviceVoice: true } : {}) };
@@ -912,6 +917,7 @@ export class RealBridge implements CoreBridge {
       this.switching = false;
     }
     this.emit('runway', this.getRunway());
+    this.scheduleLibrary();
     // Mid-listen the new engine takes over at this paragraph, as a voice
     // change does; it used to stop and wait behind a ten-paragraph gate with
     // nothing on screen saying why the story had gone quiet.
@@ -964,6 +970,7 @@ export class RealBridge implements CoreBridge {
       this.switching = false;
     }
     this.emit('runway', this.getRunway());
+    this.scheduleLibrary();
     this.notice('info', `Now reading as ${v.name}`, 'wink');
     // Mid-listen, the new voice takes over at the current paragraph without
     // waiting for a fresh ten-paragraph runway; the lookahead builds it.
@@ -1143,23 +1150,18 @@ export class RealBridge implements CoreBridge {
       const targets = (w.userProfile?.library || []).filter((s: any) => (key ? keyOf(s) === key : s.updateSubscribed));
       const changed: StoryKey[] = [];
       for (const s of targets) {
-        const before = Number(s.publishedChapters || s.totalChapters || 0);
-        try { await w.checkStoryUpdate(keyOf(s), s.url, null, { silent: true }); } catch { /* one failure must not stop the rest */ }
-        const after = this.libraryStory(keyOf(s));
-        const now = Number(after?.publishedChapters || after?.totalChapters || 0);
-        if (after && now > before) {
-          changed.push(keyOf(s));
-          // The check adds the chapters straight away, so nothing else
-          // recorded that there was news: the badge, the "New" pill and
-          // Home's list read a flag that nothing ever set.
-          const open = w.currentStory && keyOf(w.currentStory) === keyOf(s);
-          if (!open) {
-            after.newChaptersAvailable = true;
-            after.newChapterCount = (Number(after.newChapterCount) || 0) + (now - before);
-          }
+        const storyKey = keyOf(s);
+        const result = await w.checkStoryUpdate(storyKey, s.sourceUrl || s.url, null, { silent: true });
+        if (result?.failed && key) {
+          throw new BridgeError('network', "Couldn't download the latest chapters. Please try again.");
+        }
+        if (result?.added > 0) changed.push(storyKey);
+        if (result?.refreshed && w.currentStory && keyOf(w.currentStory) === storyKey) {
+          this.emit('story-loaded', { story: toStory(w.currentStory), position: position() });
+          this.onParagraph();
         }
       }
-      if (changed.length) { save(); void syncPushProfile(); }
+      if (changed.length) void syncPushProfile();
       this.scheduleLibrary();
       return changed;
     },
@@ -1196,21 +1198,55 @@ export class RealBridge implements CoreBridge {
     return Math.min(1, chapter / Math.max(1, chapterCount) + (started ? 0.01 : 0));
   }
 
+  private offlineJobMatchesVoice(story: any): boolean {
+    const selected = story.narrationPreset?.voice || settingsBag().pocketVoice || 'paul';
+    const voice = w.canonicalPocketVoice?.(selected) || selected;
+    return activeEngine() === 'pocket' && w.BufferManager?.sessionVoice === voice;
+  }
+
+  private hasOfflineNarration(story: any): boolean {
+    if (!(story.audioCached || story.isCached)) {
+      this.offlineChecks.delete(story);
+      return false;
+    }
+    if (activeEngine() !== 'pocket') return false;
+    if (!w.verifyOfflineNarration) {
+      if (!this.offlineRuntimeRequested && w.ensureNarrationRuntime) {
+        this.offlineRuntimeRequested = true;
+        void w.ensureNarrationRuntime().then(() => this.scheduleLibrary()).catch(() => {});
+      }
+      return false;
+    }
+    const keys: string[] = w.getOfflineNarrationKeys(story);
+    const token = JSON.stringify([keys, story.offlineCacheSavedAt, story.totalChapters]);
+    const previous = this.offlineChecks.get(story);
+    if (previous?.token === token) return previous.complete;
+    const check = { token, complete: false };
+    this.offlineChecks.set(story, check);
+    void w.verifyOfflineNarration(story, keys).then((complete: boolean) => {
+      if (complete && this.offlineChecks.get(story) === check) {
+        check.complete = true;
+        this.scheduleLibrary();
+      }
+    }).catch(() => this.offlineChecks.delete(story));
+    return false;
+  }
+
   private toEntry(s: any): LibraryEntry {
     const summary = toSummary(s);
     const chapter = Number(s.progressChapter) || 0;
     const paragraph = Number(s.progressParagraph) || 0;
     const job = w.BufferManager;
-    const jobMatches = job?.sessionStoryRefs?.has(summary.key) === true;
+    const jobMatches = job?.mode === 'Permanent' && job.sessionStoryRefs?.has(summary.key) === true && this.offlineJobMatchesVoice(s);
     const done = jobMatches ? Number(job.getReadyCount?.()) || 0 : 0;
     const total = jobMatches ? Number(job.totalToCache) || 0 : 0;
     let cache: LibraryEntry['cache'] = { state: 'none', done: 0, total: 0 };
     if (jobMatches && job.isActive && !job.paused) {
       cache = { state: 'caching', done, total };
-    } else if (total > 0 && (job.skippedCount > 0 || (done > 0 && done < total))) {
-      cache = { state: 'partial', done, total };
-    } else if (s.audioCached || s.isCached) {
+    } else if (this.hasOfflineNarration(s)) {
       cache = { state: 'complete', done: 1, total: 1 };
+    } else if (total > 0 && (job.skippedCount > 0 || done > 0)) {
+      cache = { state: 'partial', done, total };
     }
     return {
       story: summary,
@@ -1290,6 +1326,9 @@ export class RealBridge implements CoreBridge {
       else s.pocketVoice = nextVoice;
     }
     if (patch.speed !== undefined) this.setSpeed(patch.speed);
+    if ((patch.expressive !== undefined && patch.expressive !== (s.expressiveProsody !== false)) || patch.pronunciations) {
+      this.stopStaleCacheJob();
+    }
     if (patch.expressive !== undefined) {
       s.expressiveProsody = patch.expressive;
       w.setPocketExpressiveProsodyChoice?.(patch.expressive);
@@ -1311,6 +1350,7 @@ export class RealBridge implements CoreBridge {
     save();
     const next = this.settingsNow();
     this.emit('settings', next);
+    this.scheduleLibrary();
     return next;
   }
 
@@ -1492,7 +1532,7 @@ export class RealBridge implements CoreBridge {
     let voiceModelsBytes = 0;
     try {
       for (const name of await caches.keys()) {
-        if (!/onnx|pocket-voices|kokoro|model/i.test(name)) continue;
+        if (!VOICE_MODEL_CACHES.includes(name)) continue;
         const cache = await caches.open(name);
         for (const request of await cache.keys()) {
           const response = await cache.match(request);
@@ -1532,9 +1572,11 @@ export class RealBridge implements CoreBridge {
 
   async clearVoiceModels() {
     if (w.isPlaying) this.pause();
-    for (const name of await caches.keys()) {
-      if (/onnx|pocket-voices|kokoro|model/i.test(name)) await caches.delete(name);
-    }
+    if (w.BufferManager?.isActive || w.BufferManager?.paused) w._stopCaching?.();
+    this.stopPreview();
+    w.cancelNarrationRunway?.();
+    if (w.clearPocketGpuAssets) await w.clearPocketGpuAssets();
+    await Promise.all(VOICE_MODEL_CACHES.map((name) => caches.delete(name)));
     this.updateEngine({ status: 'idle' });
   }
 

@@ -429,8 +429,7 @@ export async function processUploadedFile(file, fichubMeta, options = {}) {
           if (!_stored.length) {
             // Nothing cached (evicted / never cached) — keep the uploaded set as-is.
           } else if (newStory.chapters.length > _stored.length) {
-            // Newer upload: keep existing chapters + their audio, append only the
-            // newly-added ones.
+            // Newer uploads contain the whole story, including edits to earlier chapters.
             const _added = newStory.chapters.length - _stored.length;
             newStory.chapters = window.mergeStoryChapters?.(_stored, newStory.chapters, newStory)
               || _stored.concat(newStory.chapters.slice(_stored.length));
@@ -452,10 +451,15 @@ export async function processUploadedFile(file, fichubMeta, options = {}) {
           }
           // Reflect the resulting chapter set on the existing entry so its library
           // card count matches what the reader now holds.
+          if (typeof window._saveStoryChapters === 'function') await window._saveStoryChapters(newStory.storyKey, newStory.chapters, newStory);
           _existing.totalChapters = newStory.chapters.length;
           _existing.publishedChapters = Math.max(Number(_existing.publishedChapters || 0), newStory.chapters.length);
           _existing.isFinished = false;
-          if (typeof window._saveStoryChapters === 'function') await window._saveStoryChapters(newStory.storyKey, newStory.chapters, newStory);
+          _existing.isCached = false;
+          _existing.audioCached = false;
+          _existing.paragraphCounts = newStory.chapters.map((chapter) => chapter.paragraphs.length);
+          window.stampStorySyncField?.(_existing, 'progress');
+          window.stampStorySyncField?.(_existing, 'metadata');
         } catch (e) { console.warn('Upload merge check failed:', e); }
       }
     }
@@ -1439,7 +1443,7 @@ export async function _silentFetchStoryChapters(url, forceScrape = false) {
             const parseRes = await fetch(`${window.HF_API_BASE}/api/upload`, { method: 'POST', body: formData });
             if (parseRes.ok) {
               const parseData = await _safeParseJson(parseRes, 'General');
-              return window.normalizeStoryChapters?.(parseData.chapters) || parseData.chapters || null;
+              if (parseData.chapters?.length) return { chapters: parseData.chapters };
             }
           }
         }
@@ -1466,7 +1470,7 @@ export async function _silentFetchStoryChapters(url, forceScrape = false) {
     if (!response.ok) throw new Error('SCRAPE_FAILED');
     data = await _safeParseJson(response, 'General');
     if (data.cloudflare_blocked) throw new Error('CLOUDFLARE_BLOCKED');
-    return window.normalizeStoryChapters?.(data.chapters) || data.chapters || null;
+    return data;
   } finally {
     clearTimeout(_scrapeTimer);
   }

@@ -3,7 +3,7 @@ Proprietary Software License
 
 Copyright (c) 2026 Chris (Alpharius67 / Fluffarius). All rights reserved.
 
-Last updated: 2026-11-26.
+Last updated: 2026-12-06.
 
 
 1. OWNERSHIP
@@ -82,20 +82,8 @@ cannot, alter the terms of third-party components the Software depends on or
 distributes. Those components remain under their own licenses, and their
 obligations continue to apply in full.
 
-Third-party components are inventoried in ATTRIBUTIONS.md and summarized in
-NOTICE. Obligations that survive this license include, without limitation:
-
-- Creative Commons Attribution 4.0 (the Kyutai Pocket TTS model, its voices
-  including those drawn from the VCTK corpus, and the exports derived from
-  them) — attribution and an indication of changes must be given.
-- SIL Open Font License 1.1 (Literata) — the bundled license text must ship
-  with the frontend.
-- Creative Commons Attribution 3.0 (Game-Icons.net achievement icons) — credit
-  to Game-Icons.net and the icon authors must remain visible.
-- Mozilla Public License 2.0 (pywebpush) — file-level copyleft; modifications to
-  MPL-covered files, if distributed, must be released under MPL terms.
-- ISC, MIT, BSD-3-Clause, Apache-2.0, HPND, and CC0 components — their notices
-  and license texts must be retained where required.
+Third-party credits and license references are listed in ATTRIBUTIONS.md
+and NOTICE.
 
 
 7. CHARACTER, ARTWORK, AND BRANDING
@@ -135,7 +123,3 @@ SOFTWARE.
 Commercial licenses, derivative-work permissions, and other special permissions
 may be granted at the Author's sole discretion. Contact the maintainer through
 the associated GitHub profile.
-
-
-This document is a license, not legal advice. Have a qualified professional
-review it before relying on it commercially.

@@ -444,7 +444,7 @@ window.normalizeStoryChapters = normalizeStoryChapters;
 export function mergeStoryChapters(existing, incoming, context = {}) {
   const base = normalizeStoryChapters(existing, context);
   const fresh = normalizeStoryChapters(incoming, context);
-  return normalizeStoryChapters(base.concat(fresh), context);
+  return fresh.length >= base.length ? fresh : base;
 }
 window.mergeStoryChapters = mergeStoryChapters;
 
@@ -495,6 +495,7 @@ function _chaptersDiffer(stored, canonical) {
   }
   return false;
 }
+window.storyChaptersDiffer = _chaptersDiffer;
 
 export async function loadStoryChapters(title, context = {}) {
   if (!title) return null;
@@ -754,7 +755,7 @@ async function deleteAudioChunk(key) {
   });
 }
 
-export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null, { pin = false, requireFingerprint = false } = {}) {
+export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice, text = null, { pin = false, requireFingerprint = false, permanentOnly = false } = {}) {
   // Never reject: any storage failure (e.g. iOS private mode, DB blocked) is
   // treated as a cache miss so playback falls through to live synthesis instead
   // of pausing on every paragraph.
@@ -772,7 +773,7 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
       const key = getAudioKey(storyTitle, chapIdx, paraIdx, engine, voice);
       const legacyStart = engine === 'pocket' && typeof voice === 'string' && voice.includes('#narrv') ? key.lastIndexOf('-vs') : -1;
       const readRecord = (found, recordKey) => {
-        if (!found || (requireFingerprint && (!expected || found.textHash !== expected))) return false;
+        if (!found || (permanentOnly && !found.isPermanent) || (requireFingerprint && (!expected || found.textHash !== expected))) return false;
         // Chunks written before fingerprinting existed carry no textHash. Treat
         // those as usable rather than wiping every user's cached narration on
         // upgrade; from here on every new chunk is verifiable.
@@ -817,10 +818,10 @@ export async function getAudioChunk(storyTitle, chapIdx, paraIdx, engine, voice,
   });
 }
 
-export async function getStoryAudioChunk(storyRef, title, chapter, paragraph, engine, voice, text, { pin = false } = {}) {
-  const cached = await getAudioChunk(storyRef, chapter, paragraph, engine, voice, text, { pin });
+export async function getStoryAudioChunk(storyRef, title, chapter, paragraph, engine, voice, text, { pin = false, permanentOnly = false } = {}) {
+  const cached = await getAudioChunk(storyRef, chapter, paragraph, engine, voice, text, { pin, permanentOnly });
   if (cached || !title || storyRef === title) return cached;
-  const legacy = await getAudioChunk(title, chapter, paragraph, engine, voice, text, { requireFingerprint: true });
+  const legacy = await getAudioChunk(title, chapter, paragraph, engine, voice, text, { requireFingerprint: true, permanentOnly });
   if (legacy && pin) await saveAudioChunk(storyRef, chapter, paragraph, engine, voice, legacy, true, text);
   return legacy;
 }

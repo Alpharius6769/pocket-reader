@@ -213,7 +213,8 @@ describe('RealBridge', () => {
     fire(CORE_EVENT.PARAGRAPH);
     fire(CORE_EVENT.COMPANION, { beat: 'virtue_thinking', speech: 'Let me look.' });
     fire(CORE_EVENT.PLAYSTATE, { playing: true });
-    fire(CORE_EVENT.CACHING, { active: true, cached: 3, total: 10 });
+    w.BufferManager = { sessionStoryRefs: new Set(['s_1']), sessionVoice: 'mary' };
+    fire(CORE_EVENT.CACHING, { mode: 'Permanent', active: true, cached: 3, total: 10 });
     expect(got['story-loaded'][0]).toMatchObject({ story: { key: 's_1', chapters: [{ paragraphs: ['a', 'b', 'c'] }] }, position: { chapter: 0, paragraph: 2 } });
     expect(got.paragraph.at(-1)).toMatchObject({ storyKey: 's_1', position: { chapter: 0, paragraph: 2 }, paragraphCount: 3 });
     expect(got.notice[0]).toMatchObject({ message: 'Let me look.', mood: 'thinking' });
@@ -435,10 +436,12 @@ describe('RealBridge', () => {
     expect(b.getCurrentStory()).toBeNull();
   });
 
-  it('marks a story as having new chapters when a check finds some, and clears it on open', async () => {
+  it('reports chapters saved by the source update and clears the badge on open', async () => {
     const b = await makeBridge();
     w.checkStoryUpdate = vi.fn(async () => {
       w.userProfile.library[0].publishedChapters = 5;
+      w.userProfile.library[0].newChaptersAvailable = true;
+      return { added: 3 };
     });
     const changed = await b.library.checkForUpdates('s_1');
     expect(changed).toEqual(['s_1']);
@@ -451,6 +454,17 @@ describe('RealBridge', () => {
     const b = await makeBridge();
     w.checkStoryUpdate = vi.fn(async () => {});
     expect(await b.library.checkForUpdates('s_1')).toEqual([]);
+    expect((await b.library.list())[0].hasUpdate).toBe(false);
+  });
+
+  it('does not report an update when new chapters could not be downloaded', async () => {
+    const b = await makeBridge();
+    w.checkStoryUpdate = vi.fn(async () => {
+      w.userProfile.library[0].publishedChapters = 5;
+      return { added: 0, failed: true };
+    });
+    await expect(b.library.checkForUpdates('s_1')).rejects.toThrow("Couldn't download the latest chapters");
+    expect(await b.library.checkForUpdates()).toEqual([]);
     expect((await b.library.list())[0].hasUpdate).toBe(false);
   });
 

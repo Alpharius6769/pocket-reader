@@ -83,7 +83,7 @@ initLayout({
   preference: derived(settings, ($s) => $s?.layout ?? 'auto'),
 });
 
-await applyDeepLink(location.hash, params);
+void attempt(() => applyDeepLink(location.hash, params), 'Could not open this link. You can still use Pocket Reader.');
 
 if (import.meta.env.PROD && !useMock) {
   let reopen = takeReopenRequest();

@@ -22,7 +22,7 @@
   <img src="./assets/img/pocket_reader_icon.webp" alt="" width="84" height="84" />
   <h2>Pocket Reader</h2>
   <button class="ver" type="button" use:longPress={openDiagnostics} aria-label="Version {version}. Long-press for diagnostics.">Version {version}</button>
-  <p class="muted">Stories, read aloud on your {$deviceNoun}. Narration runs on-device; nothing you read leaves this {$deviceNoun}.</p>
+  <p class="muted">Pocket narration runs on your {$deviceNoun}. Files you import are sent to the Pocket Reader server to extract the text.</p>
 </div>
 
 <Group title="Credits">

@@ -373,12 +373,7 @@ const PINNED_MODULE_SHA256 = Object.freeze({
 // Plain fixed-width SIMD build, for devices whose browser validates SIMD but
 // NOT relaxed SIMD -- which is every iPhone tested so far, and the reason they
 // were falling all the way through to stock ORT reading .onnx protobuf.
-const POCKET_ORT_SIMD_RUNTIME_VERSION = '1.27.0-simd-minimal';
 // (module (func (result v128) i32.const 1  i32x4.splat))
-const FIXED_SIMD_PROBE = new Uint8Array([
-  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0,
-  10, 10, 1, 8, 0, 65, 1, 253, 15, 11,
-]);
 const RELAXED_SIMD_PROBE = new Uint8Array([
   0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0,
   10, 19, 1, 17, 0, 65, 1, 253, 15, 65, 2, 253, 15, 65, 3, 253, 15,
@@ -2016,31 +2011,8 @@ function supportsRelaxedSimd() {
   }
 }
 
-function supportsFixedSimd() {
-  try {
-    return typeof WebAssembly?.validate === 'function' && WebAssembly.validate(FIXED_SIMD_PROBE);
-  } catch (_) {
-    return false;
-  }
-}
-
-// Which resolved runtimes may read .ort models.
-//
-// Stock ORT was briefly allowed here on the strength of static analysis -- its
-// wasm carries the ORTM identifier, "ORT format model", the "Invalid ORT format
-// model" parser error and fbs:: symbols, so the loader looks compiled in. That
-// was never tested end to end, and the iPhone 13 regressed from ~27 paragraphs
-// to ~11 in the window that change was live. Strings prove a code path exists,
-// not that it is enabled at runtime or that it costs less memory than the
-// protobuf path it replaced.
-//
-// So: back to the two runtimes .ort was built and measured against. Restoring
-// the last configuration known to reach paragraph 27 is worth more than an
-// unverified optimisation, and the device this was meant to help is moving to
-// Kokoro regardless. Re-enable stock only with a real on-device measurement,
-// not another binary grep.
 function flavorSupportsOrtFormat(flavor) {
-  return flavor === 'relaxed-simd-minimal-ort' || flavor === 'simd-minimal-ort';
+  return flavor === 'relaxed-simd-minimal-ort';
 }
 
 async function probeOrtRuntimeFiles(base, files) {
@@ -2089,22 +2061,6 @@ async function loadWasmOrtRuntime(preferMinimalOrt = false) {
       },
     });
   }
-  // Between the relaxed candidates and stock: same custom-build advantages
-  // (WASM-only API, .ort models, no protobuf parse at session creation) without
-  // requiring relaxed SIMD. If it has not been built and uploaded yet the HEAD
-  // probe fails and this falls through to stock exactly as before.
-  if (preferMinimalOrt && supportsFixedSimd()) {
-    candidates.push({
-      name: 'simd-minimal-ort',
-      base: `${PROXY_BASE_URL}/models/onnxruntime/${POCKET_ORT_SIMD_RUNTIME_VERSION}/`,
-      requiredFiles: [
-        'ort.min.mjs',
-        'ort-wasm-simd-threaded.mjs',
-        'ort-wasm-simd-threaded.wasm',
-      ],
-    });
-  }
-
   candidates.push(
     {
       name: 'stock-wasm-only',
@@ -2490,13 +2446,10 @@ async function loadBundle(language, {
   // records remain available and are reconditioned after the new sessions load.
   await releaseAllSessions();
   if (currentBackend === 'webgpu' && selectedBackend !== 'webgpu') releaseGpuDevice();
-  // Ask for .ort whenever a custom runtime could plausibly serve it. Fixed SIMD
-  // is the wider gate: relaxed SIMD implies it, and a device with only fixed
-  // SIMD previously lost .ort for no reason other than the probe it failed.
   useOrtFormatWasm = Boolean(POCKET_ORT_FORMAT_BUNDLE)
     && selectedBackend === 'wasm'
     && language === DEFAULT_LANGUAGE
-    && (supportsRelaxedSimd() || supportsFixedSimd());
+    && supportsRelaxedSimd();
   await loadOrt(selectedBackend, { preferMinimalOrt: useOrtFormatWasm });
   // Which runtime actually won is only known now. Stock ORT is not published
   // with the .ort loader, so asking it for .ort models would turn a memory

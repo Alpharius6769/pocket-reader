@@ -203,21 +203,14 @@ Optional tuning:
 
 All users' AO3 traffic egresses from this backend's (or the worker's) IP, so AO3 sees the whole userbase as one client. The AO3 politeness gate in `scrapers_core.py` serializes AO3-bound requests and, after a streak of 429s, temporarily routes AO3 fetches through Zyte's rotating IPs.
 
-## Licensing Summary
+## Licensing
 
-This repository contains several categories of work under different terms:
+- Pocket Reader code is proprietary under LICENSE. Releases published before
+  2026-07-26 retain their Apache-2.0 license.
+- The Virtue character and Pocket Reader branding are proprietary under
+  CHARACTER_LICENSE.md.
+- Third-party credits, license references, and model modifications are listed
+  in ATTRIBUTIONS.md and NOTICE.
+- Stories belong to their respective rights holders.
 
-- **Pocket Reader code** is proprietary, all rights reserved. No license to reuse, redistribute, or self-host is granted. See `LICENSE` and `NOTICE`. Versions published before 2026-07-26 were Apache-2.0; that grant remains valid for those versions only.
-- **The Virtue character**, her artwork, dialogue, and lore, and the Pocket Reader branding are proprietary creative works owned by Chris (Alpharius67 / Fluffarius), all rights reserved. See `CHARACTER_LICENSE.md`.
-- **Third-party components** keep their own licenses. The ones that carry obligations in what is distributed:
-  - Pocket TTS model and voices: `kyutai/pocket-tts`, CC BY 4.0, with five of the six voices drawn from the VCTK corpus (CC BY 4.0). The ONNX, INT8, and FP16 builds served to the app are modified exports; attribution and the list of changes are in `ATTRIBUTIONS.md`.
-  - ONNX Runtime Web: MIT.
-  - Svelte: MIT. Lucide icons: ISC.
-  - Literata font: SIL Open Font License 1.1, with its license text shipped beside the font files.
-  - Achievement icons from Game-Icons.net: CC BY 3.0.
-  - `pywebpush` on the backend: MPL-2.0.
-- **Story content** belongs entirely to its original authors. Pocket Reader claims no ownership over any fetched, uploaded, listed, or bundled story content.
-
-`ATTRIBUTIONS.md` is the full inventory. The app shows the license, attributions, and character license under Settings, About, from the copies in `public/` (`LICENSE.txt`, `ATTRIBUTIONS.txt`, `CHARACTER_LICENSE.txt`). Keep those copies identical to the root files.
-
-This README is an engineering summary, not legal advice.
+Copies of the license and attributions are available in Settings under About.

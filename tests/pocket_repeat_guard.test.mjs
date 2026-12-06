@@ -401,9 +401,17 @@ test('the Pocket TTS upstream license is recorded with its attribution terms', a
   const attributions = await readFile(new URL('../ATTRIBUTIONS.md', import.meta.url), 'utf8');
   assert.match(attributions, /kyutai\/pocket-tts/);
   assert.match(attributions, /CC BY 4\.0/);
-  assert.match(attributions, /Modifications made by this project/);
+  assert.match(attributions, /modified ONNX and\s+ORT exports with INT8 quantization/);
   const notice = await readFile(new URL('../NOTICE', import.meta.url), 'utf8');
-  assert.match(notice, /Pocket TTS is `kyutai\/pocket-tts`, licensed CC BY 4\.0/);
+  assert.match(notice, /Pocket TTS models and voice embeddings are in ATTRIBUTIONS\.md/);
+  for (const [root, published] of [
+    ['ATTRIBUTIONS.md', 'ATTRIBUTIONS.txt'], ['NOTICE', 'NOTICE.txt'],
+    ['LICENSE', 'LICENSE.txt'], ['CHARACTER_LICENSE.md', 'CHARACTER_LICENSE.txt'],
+  ]) {
+    const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
+    const [source, deployed] = await Promise.all([read(root), read(`public/${published}`)]);
+    assert.equal(source.replace(/\r\n/g, '\n'), deployed.replace(/\r\n/g, '\n'));
+  }
 });
 
 // ── Rebuilt decode block ────────────────────────────────────────────────────

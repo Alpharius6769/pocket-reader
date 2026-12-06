@@ -133,8 +133,8 @@ try {
       return new Blob([new Uint8Array(256)], { type: 'audio/wav' });
     };
 
-    const storageModule = await import('/assets/js/storage_core.js?v=storage-v83');
-    await import('/assets/js/buffer_manager.js?v=buffer-v184');
+    const storageModule = await import('/assets/js/storage_core.js?v=storage-v85');
+    await import('/assets/js/buffer_manager.js?v=buffer-v186');
     window.BufferManager.initUI();
 
     const repaired = storageModule.normalizeStoryChapters([{
@@ -285,7 +285,7 @@ try {
     };
     await manager.start('Permanent');
     await waitComplete('partial');
-    const partial = { done: manager.getReadyCount(), skipped: manager.skippedCount, markedComplete: storyD.audioCached, attempts };
+    const partial = { done: manager.getReadyCount(), skipped: manager.skippedCount, markedComplete: storyD.audioCached === true, attempts };
     const repairs = [];
     window.generateChunk = async (_text, _voice, ctx) => {
       repairs.push(ctx.paraIdx);
@@ -325,8 +325,8 @@ try {
       window._resolveActiveEngine = () => 'pocket';
       window.POCKET_VOICES = ['eve'];
       window.POCKET_DEFAULT_VOICE = 'eve';
-      const core = await import('/assets/js/audio_core.js?v=audio-v327');
-      const storage = await import('/assets/js/storage_core.js?v=storage-v83');
+      const core = await import('/assets/js/audio_core.js?v=audio-v329');
+      const storage = await import('/assets/js/storage_core.js?v=storage-v85');
       const sources = new WeakMap();
       Object.defineProperty(HTMLMediaElement.prototype, 'src', {
         get() { return sources.get(this) || ''; },

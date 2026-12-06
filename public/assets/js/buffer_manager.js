@@ -1,5 +1,5 @@
 // buffer_manager.js - Updated with auto worker detection and concurrency control
-import { saveAudioChunk, getStoryAudioChunk } from './storage_core.js?v=storage-v83';
+import { saveAudioChunk, getStoryAudioChunk } from './storage_core.js?v=storage-v85';
 import {
   evaluateCpuThermalRest,
   POCKET_MAX_CACHE_WORKERS,
@@ -837,17 +837,14 @@ export const BufferManager = {
       statusText = this.skippedCount > 0
         ? `Saved ${this.getReadyCount()}/${this.totalToCache} paragraphs. ${this.skippedCount} still need audio. Tap Save to retry.`
         : `✅ Cache complete! (${this.totalToCache} paragraphs${runwayText})`;
-      if (window.currentStory) {
-        const complete = this.skippedCount === 0;
-        window.currentStory.isCached = complete;
-        window.currentStory.audioCached = complete;
-        if (window.userProfile?.library) {
-          const ref = window.currentStory.storyKey || window.getStoryStableKey?.(window.currentStory) || window.currentStory.title;
-          const entry = window.findLibraryStoryByRef?.(ref);
-          if (entry) {
-            entry.isCached = complete;
-            entry.audioCached = complete;
-          }
+      if (this.mode === 'Permanent' && this.skippedCount === 0 && !this._recordedOfflineSave
+          && this._sessionStory === window.currentStory && this._sessionChapters === window.currentStory?.chapters) {
+        this._recordedOfflineSave = true;
+        const ref = this.sessionStoryRefs.values().next().value;
+        const entry = window.findLibraryStoryByRef?.(ref);
+        const savedAt = Date.now();
+        for (const story of new Set([window.currentStory, entry])) {
+          if (story) Object.assign(story, { isCached: true, audioCached: true, offlineCacheSavedAt: savedAt });
         }
         if (typeof window.saveLocalData === 'function') window.saveLocalData();
         ui.libraryChanged(true);
@@ -1023,6 +1020,9 @@ export const BufferManager = {
     this.cachedCount = 0;
     this.skippedCount = 0;
     this.sessionStoryRefs = new Set();
+    this._sessionStory = window.currentStory;
+    this._sessionChapters = window.currentStory.chapters;
+    this._recordedOfflineSave = false;
     this.isReverifying = !!(window.currentStory?.isCached || window.currentStory?.audioCached);
     const engine = _resolveActiveEngine();
     if (!_isNeuralEngine(engine)) {
@@ -1035,6 +1035,7 @@ export const BufferManager = {
     voice = typeof window._effectiveVoiceForEngine === 'function'
       ? window._effectiveVoiceForEngine(engine)
       : _voiceForEngine(engine, presetVoice || savedVoice);
+    this.sessionVoice = window.canonicalPocketVoice?.(voice) || voice;
     for (let c = 0; c < window.currentStory.chapters.length; c++) {
       const chap = window.currentStory.chapters[c];
       if (!chap.paragraphs) continue;

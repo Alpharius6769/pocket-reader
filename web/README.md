@@ -66,6 +66,5 @@ installed).
 
 Away mode, accounts / sign-in / cloud sync, the Kitten engine. `App.test.ts`
 fails if any of them reappear in the rendered UI or the UI source. The curated
-shelf is gone too, and the interface offers no device-voice option; the cores
-still step down to the device voice on a phone that cannot hold a neural
-session.
+shelf is gone too. Device Voice is selectable and is also used when a phone
+cannot hold a Pocket narration session.
